@@ -204,6 +204,7 @@ fn export_applies_shape_text_callout_and_emoji_annotations() {
                 text: "SNAP!".to_string(),
                 color: ARROW_PALETTE[5],
                 font_px: 24.0,
+                style: TextStyle::Badge,
             },
         },
         AnnotationItem {
@@ -363,6 +364,8 @@ fn export_applies_spotlight_highlight_without_zoom() {
             corner_radius_px: 0.0,
             dim_alpha: 136,
             show_outline: false,
+            outline_color: [255, 255, 255, 255],
+            outline_width_px: 3.0,
         },
     }];
     let (_, _, out) = export_selection_rgba(&snap, sel, &items, &SelectionShape::Rect, None, 1.0);
@@ -388,14 +391,53 @@ fn export_applies_spotlight_highlight_without_zoom() {
             corner_radius_px: 0.0,
             dim_alpha: 136,
             show_outline: true,
+            outline_color: [255, 255, 255, 255],
+            outline_width_px: 3.0,
         },
     }];
     let (_, _, out_rim) =
         export_selection_rgba(&snap, sel, &outlined, &SelectionShape::Rect, None, 1.0);
     assert!(
         out_rim[edge_idx] > 200,
-        "outline on should draw bright 1px border, got {}",
+        "outline on should draw crisp border, got {}",
         out_rim[edge_idx]
+    );
+
+    let colored_outlined = vec![AnnotationItem {
+        id: 3,
+        tool_id: "builtin.highlight",
+        primitive: DrawPrimitive::SpotlightHighlight {
+            x: 30.0,
+            y: 30.0,
+            w: 40.0,
+            h: 40.0,
+            corner_radius_px: 0.0,
+            dim_alpha: 136,
+            show_outline: true,
+            outline_color: ARROW_PALETTE[3],
+            outline_width_px: 4.0,
+        },
+    }];
+    let (_, _, out_green) = export_selection_rgba(
+        &snap,
+        sel,
+        &colored_outlined,
+        &SelectionShape::Rect,
+        None,
+        1.0,
+    );
+    assert_eq!(
+        [
+            out_green[edge_idx],
+            out_green[edge_idx + 1],
+            out_green[edge_idx + 2]
+        ],
+        [
+            ARROW_PALETTE[3][0],
+            ARROW_PALETTE[3][1],
+            ARROW_PALETTE[3][2]
+        ],
+        "outline must render selected custom color"
     );
 }
 
@@ -572,6 +614,7 @@ fn render_visual_audit_samples_when_requested() {
         text_color_idx: 0,
         text_size_idx: Some(1),
         text_font_pt: 24.0,
+        text_style: TextStyle::Badge,
         active_text_edit: None,
         active_text_preedit: None,
         editing_text_item_id: None,
@@ -592,6 +635,9 @@ fn render_visual_audit_samples_when_requested() {
         highlight_rounded: true,
         highlight_corner_radius_pt: 8.0,
         highlight_outline: false,
+        highlight_outline_color_idx: 0,
+        highlight_outline_width_idx: Some(1),
+        highlight_outline_width_pt: HIGHLIGHT_OUTLINE_WIDTHS[1],
         highlight_dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
         loupe_drag_mode: LoupeDragMode::Lens,
         loupe_zoom_idx: Some(1),
@@ -600,6 +646,7 @@ fn render_visual_audit_samples_when_requested() {
         loupe_border_idx: Some(1),
         loupe_border_pt: 3.2,
         shape_filled: false,
+        marker_style: MarkerStyle::Highlight,
         marker_color_idx: 0,
         marker_width_idx: Some(1),
         marker_width_pt: MARKER_WIDTHS[1],
@@ -704,6 +751,7 @@ fn render_visual_audit_samples_when_requested() {
         text_color_idx: 0,
         text_size_idx: Some(1),
         text_font_pt: 24.0,
+        text_style: TextStyle::Badge,
         active_text_edit: None,
         active_text_preedit: None,
         editing_text_item_id: None,
@@ -724,6 +772,9 @@ fn render_visual_audit_samples_when_requested() {
         highlight_rounded: true,
         highlight_corner_radius_pt: 8.0,
         highlight_outline: false,
+        highlight_outline_color_idx: 0,
+        highlight_outline_width_idx: Some(1),
+        highlight_outline_width_pt: HIGHLIGHT_OUTLINE_WIDTHS[1],
         highlight_dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
         loupe_drag_mode: LoupeDragMode::Lens,
         loupe_zoom_idx: Some(1),
@@ -732,6 +783,7 @@ fn render_visual_audit_samples_when_requested() {
         loupe_border_idx: Some(1),
         loupe_border_pt: 3.2,
         shape_filled: false,
+        marker_style: MarkerStyle::Highlight,
         marker_color_idx: 0,
         marker_width_idx: Some(1),
         marker_width_pt: MARKER_WIDTHS[1],
@@ -813,6 +865,7 @@ fn render_visual_audit_samples_when_requested() {
         text_color_idx: 0,
         text_size_idx: Some(1),
         text_font_pt: 24.0,
+        text_style: TextStyle::Badge,
         active_text_edit: None,
         active_text_preedit: None,
         editing_text_item_id: None,
@@ -833,6 +886,9 @@ fn render_visual_audit_samples_when_requested() {
         highlight_rounded: true,
         highlight_corner_radius_pt: 8.0,
         highlight_outline: false,
+        highlight_outline_color_idx: 0,
+        highlight_outline_width_idx: Some(1),
+        highlight_outline_width_pt: HIGHLIGHT_OUTLINE_WIDTHS[1],
         highlight_dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
         loupe_drag_mode: LoupeDragMode::Lens,
         loupe_zoom_idx: Some(1),
@@ -841,6 +897,7 @@ fn render_visual_audit_samples_when_requested() {
         loupe_border_idx: Some(1),
         loupe_border_pt: 3.2,
         shape_filled: false,
+        marker_style: MarkerStyle::Highlight,
         marker_color_idx: 0,
         marker_width_idx: Some(1),
         marker_width_pt: MARKER_WIDTHS[1],
@@ -885,6 +942,8 @@ fn render_visual_audit_samples_when_requested() {
             corner_radius_px: 16.0,
             dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
             show_outline: false,
+            outline_color: [255, 255, 255, 255],
+            outline_width_px: 3.0,
         },
     }];
     let preview_hl = vec![DrawPrimitive::SpotlightHighlight {
@@ -895,6 +954,8 @@ fn render_visual_audit_samples_when_requested() {
         corner_radius_px: 16.0,
         dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
         show_outline: false,
+        outline_color: [255, 255, 255, 255],
+        outline_width_px: 3.0,
     }];
     let hl_state = OverlayRenderState {
         locale: Locale::ZhCn,
@@ -937,6 +998,7 @@ fn render_visual_audit_samples_when_requested() {
         text_color_idx: 0,
         text_size_idx: Some(1),
         text_font_pt: 24.0,
+        text_style: TextStyle::Badge,
         active_text_edit: None,
         active_text_preedit: None,
         editing_text_item_id: None,
@@ -957,6 +1019,9 @@ fn render_visual_audit_samples_when_requested() {
         highlight_rounded: true,
         highlight_corner_radius_pt: 8.0,
         highlight_outline: false,
+        highlight_outline_color_idx: 0,
+        highlight_outline_width_idx: Some(1),
+        highlight_outline_width_pt: HIGHLIGHT_OUTLINE_WIDTHS[1],
         highlight_dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
         loupe_drag_mode: LoupeDragMode::Lens,
         loupe_zoom_idx: Some(1),
@@ -965,6 +1030,7 @@ fn render_visual_audit_samples_when_requested() {
         loupe_border_idx: Some(1),
         loupe_border_pt: 3.2,
         shape_filled: false,
+        marker_style: MarkerStyle::Highlight,
         marker_color_idx: 0,
         marker_width_idx: Some(1),
         marker_width_pt: MARKER_WIDTHS[1],
@@ -1050,6 +1116,7 @@ fn render_visual_audit_samples_when_requested() {
         text_color_idx: 0,
         text_size_idx: Some(1),
         text_font_pt: 24.0,
+        text_style: TextStyle::Badge,
         active_text_edit: None,
         active_text_preedit: None,
         editing_text_item_id: None,
@@ -1070,6 +1137,9 @@ fn render_visual_audit_samples_when_requested() {
         highlight_rounded: true,
         highlight_corner_radius_pt: 8.0,
         highlight_outline: false,
+        highlight_outline_color_idx: 0,
+        highlight_outline_width_idx: Some(1),
+        highlight_outline_width_pt: HIGHLIGHT_OUTLINE_WIDTHS[1],
         highlight_dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
         loupe_drag_mode: LoupeDragMode::Lens,
         loupe_zoom_idx: Some(1),
@@ -1078,6 +1148,7 @@ fn render_visual_audit_samples_when_requested() {
         loupe_border_idx: Some(1),
         loupe_border_pt: 3.2,
         shape_filled: false,
+        marker_style: MarkerStyle::Highlight,
         marker_color_idx: 0,
         marker_width_idx: Some(1),
         marker_width_pt: MARKER_WIDTHS[1],
@@ -1152,6 +1223,7 @@ fn render_visual_audit_samples_when_requested() {
         text_color_idx: 0,
         text_size_idx: Some(1),
         text_font_pt: 24.0,
+        text_style: TextStyle::Badge,
         active_text_edit: None,
         active_text_preedit: None,
         editing_text_item_id: None,
@@ -1172,6 +1244,9 @@ fn render_visual_audit_samples_when_requested() {
         highlight_rounded: true,
         highlight_corner_radius_pt: 8.0,
         highlight_outline: false,
+        highlight_outline_color_idx: 0,
+        highlight_outline_width_idx: Some(1),
+        highlight_outline_width_pt: HIGHLIGHT_OUTLINE_WIDTHS[1],
         highlight_dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
         loupe_drag_mode: LoupeDragMode::Lens,
         loupe_zoom_idx: Some(1),
@@ -1180,6 +1255,7 @@ fn render_visual_audit_samples_when_requested() {
         loupe_border_idx: Some(1),
         loupe_border_pt: 3.2,
         shape_filled: false,
+        marker_style: MarkerStyle::Highlight,
         marker_color_idx: 0,
         marker_width_idx: Some(1),
         marker_width_pt: MARKER_WIDTHS[1],
@@ -1250,6 +1326,7 @@ fn render_visual_audit_samples_when_requested() {
         text_color_idx: 0,
         text_size_idx: Some(1),
         text_font_pt: 24.0,
+        text_style: TextStyle::Badge,
         active_text_edit: None,
         active_text_preedit: None,
         editing_text_item_id: None,
@@ -1270,6 +1347,9 @@ fn render_visual_audit_samples_when_requested() {
         highlight_rounded: true,
         highlight_corner_radius_pt: 8.0,
         highlight_outline: false,
+        highlight_outline_color_idx: 0,
+        highlight_outline_width_idx: Some(1),
+        highlight_outline_width_pt: HIGHLIGHT_OUTLINE_WIDTHS[1],
         highlight_dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
         loupe_drag_mode: LoupeDragMode::Lens,
         loupe_zoom_idx: Some(1),
@@ -1278,6 +1358,7 @@ fn render_visual_audit_samples_when_requested() {
         loupe_border_idx: Some(1),
         loupe_border_pt: 3.2,
         shape_filled: false,
+        marker_style: MarkerStyle::Highlight,
         marker_color_idx: 0,
         marker_width_idx: Some(1),
         marker_width_pt: MARKER_WIDTHS[1],
@@ -1436,6 +1517,7 @@ fn emoji_picker_layout_exposes_search_categories_and_scroll_grid() {
             anchor_rect: None,
         },
         AspectBarParams::default(),
+        false,
     );
     let ep = layout.emoji_picker.as_ref().expect("emoji picker layout");
     let pop = ep.popover_rect.expect("popover rect");
@@ -1525,6 +1607,7 @@ fn emoji_picker_layout_exposes_search_categories_and_scroll_grid() {
         text_color_idx: 0,
         text_size_idx: Some(1),
         text_font_pt: 24.0,
+        text_style: TextStyle::Badge,
         active_text_edit: None,
         active_text_preedit: None,
         editing_text_item_id: None,
@@ -1545,6 +1628,9 @@ fn emoji_picker_layout_exposes_search_categories_and_scroll_grid() {
         highlight_rounded: true,
         highlight_corner_radius_pt: 12.0,
         highlight_outline: false,
+        highlight_outline_color_idx: 0,
+        highlight_outline_width_idx: Some(1),
+        highlight_outline_width_pt: HIGHLIGHT_OUTLINE_WIDTHS[1],
         highlight_dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
         loupe_drag_mode: LoupeDragMode::Lens,
         loupe_zoom_idx: Some(1),
@@ -1553,6 +1639,7 @@ fn emoji_picker_layout_exposes_search_categories_and_scroll_grid() {
         loupe_border_idx: Some(1),
         loupe_border_pt: LOUPE_BORDER_WIDTHS[1],
         shape_filled: false,
+        marker_style: MarkerStyle::Highlight,
         marker_color_idx: 0,
         marker_width_idx: Some(1),
         marker_width_pt: MARKER_WIDTHS[1],
@@ -1652,8 +1739,24 @@ fn element_variant_bar_covers_all_variant_bearing_primitives_and_avoids_toolbar(
                 corner_radius_px: 12.0,
                 dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
                 show_outline: false,
+                outline_color: [255, 255, 255, 255],
+                outline_width_px: 6.0,
             },
             9,
+        ),
+        (
+            DrawPrimitive::SpotlightHighlight {
+                x: 100.0,
+                y: 100.0,
+                w: 240.0,
+                h: 140.0,
+                corner_radius_px: 12.0,
+                dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
+                show_outline: true,
+                outline_color: ARROW_PALETTE[3],
+                outline_width_px: 6.0,
+            },
+            9 + HIGHLIGHT_OUTLINE_PALETTE.len() + HIGHLIGHT_OUTLINE_WIDTHS.len(),
         ),
         (
             DrawPrimitive::MagnifierLoupe {
@@ -1692,6 +1795,29 @@ fn element_variant_bar_covers_all_variant_bearing_primitives_and_avoids_toolbar(
             },
             1,
         ),
+        (
+            DrawPrimitive::TextSticker {
+                pos: CanvasLocalPt { x: 100.0, y: 100.0 },
+                text: "已通过验收".to_string(),
+                color: ARROW_PALETTE[5],
+                font_px: 28.0,
+                style: TextStyle::Badge,
+            },
+            2,
+        ),
+        (
+            DrawPrimitive::MarkerStroke {
+                points: vec![
+                    CanvasLocalPt { x: 100.0, y: 100.0 },
+                    CanvasLocalPt { x: 220.0, y: 100.0 },
+                ],
+                color: ARROW_PALETTE[2],
+                width_px: 18.0,
+                snapped: true,
+                style: MarkerStyle::Highlight,
+            },
+            3,
+        ),
     ];
 
     for (prim, expected_items) in cases {
@@ -1723,24 +1849,46 @@ fn element_variant_bar_covers_all_variant_bearing_primitives_and_avoids_toolbar(
         tl.variant_bar = None;
     }
 
-    // 无结构衍生态的纯文字标注不展示多余衍生浮条
-    let text_prim = DrawPrimitive::TextSticker {
-        pos: CanvasLocalPt { x: 100.0, y: 100.0 },
-        text: "Hi".to_string(),
-        color: ARROW_PALETTE[0],
-        font_px: 28.0,
-    };
+    // 校验开启描边后 Highlight 二级工具栏动态展开描边颜色与粗细控制
+    let hl_off = ToolbarLayout::compute_with_extras(
+        sel,
+        1920,
+        1080,
+        2.0,
+        Some(ActiveTool::Highlight),
+        EnabledToolbarTools::default(),
+        Locale::ZhCn,
+        EmojiPickerLayoutParams::default(),
+        AspectBarParams::default(),
+        false,
+    );
+    let hl_on = ToolbarLayout::compute_with_extras(
+        sel,
+        1920,
+        1080,
+        2.0,
+        Some(ActiveTool::Highlight),
+        EnabledToolbarTools::default(),
+        Locale::ZhCn,
+        EmojiPickerLayoutParams::default(),
+        AspectBarParams::default(),
+        true,
+    );
     assert!(
-        compute_element_variant_bar(
-            &text_prim,
-            sel,
-            1920,
-            1080,
-            2.0,
-            LoupeDragMode::Lens,
-            &[main_tb],
-        )
-        .is_none()
+        !hl_off
+            .boxes
+            .iter()
+            .any(|b| matches!(b.hit, ToolbarHit::HighlightOutlineColor(_)))
+    );
+    assert!(
+        hl_on
+            .boxes
+            .iter()
+            .any(|b| matches!(b.hit, ToolbarHit::HighlightOutlineColor(_)))
+            && hl_on
+                .boxes
+                .iter()
+                .any(|b| matches!(b.hit, ToolbarHit::HighlightOutlineWidth(_)))
     );
 }
 
@@ -1765,6 +1913,7 @@ fn editing_text_item_id_hides_stale_history_text_when_backspaced() {
             text: "HELLO".to_string(),
             color: [255, 59, 48, 255],
             font_px: 32.0,
+            style: TextStyle::Sticker,
         },
     };
     let mut base_state = OverlayRenderState {
@@ -1808,6 +1957,7 @@ fn editing_text_item_id_hides_stale_history_text_when_backspaced() {
         text_color_idx: 0,
         text_size_idx: Some(1),
         text_font_pt: 32.0,
+        text_style: TextStyle::Sticker,
         active_text_edit: Some((
             CanvasLocalPt { x: 24.0, y: 24.0 },
             "H",
@@ -1834,6 +1984,9 @@ fn editing_text_item_id_hides_stale_history_text_when_backspaced() {
         highlight_rounded: true,
         highlight_corner_radius_pt: 8.0,
         highlight_outline: false,
+        highlight_outline_color_idx: 0,
+        highlight_outline_width_idx: Some(1),
+        highlight_outline_width_pt: HIGHLIGHT_OUTLINE_WIDTHS[1],
         highlight_dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
         loupe_drag_mode: LoupeDragMode::Lens,
         loupe_zoom_idx: Some(1),
@@ -1842,6 +1995,7 @@ fn editing_text_item_id_hides_stale_history_text_when_backspaced() {
         loupe_border_idx: Some(1),
         loupe_border_pt: LOUPE_BORDER_WIDTHS[1],
         shape_filled: false,
+        marker_style: MarkerStyle::Highlight,
         marker_color_idx: 0,
         marker_width_idx: Some(1),
         marker_width_pt: MARKER_WIDTHS[1],
@@ -2009,6 +2163,7 @@ fn incremental_overlay_render_matches_full_frame_bit_exact_across_hover_drag_and
             text_color_idx: 0,
             text_size_idx: Some(1),
             text_font_pt: TEXT_FONT_SIZES[1],
+            text_style: TextStyle::Badge,
             active_text_edit: None,
             active_text_preedit: None,
             editing_text_item_id: None,
@@ -2029,6 +2184,9 @@ fn incremental_overlay_render_matches_full_frame_bit_exact_across_hover_drag_and
             highlight_rounded: true,
             highlight_corner_radius_pt: 8.0,
             highlight_outline: false,
+            highlight_outline_color_idx: 0,
+            highlight_outline_width_idx: Some(1),
+            highlight_outline_width_pt: HIGHLIGHT_OUTLINE_WIDTHS[1],
             highlight_dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
             loupe_drag_mode: LoupeDragMode::Lens,
             loupe_zoom_idx: Some(1),
@@ -2037,6 +2195,7 @@ fn incremental_overlay_render_matches_full_frame_bit_exact_across_hover_drag_and
             loupe_border_idx: Some(1),
             loupe_border_pt: LOUPE_BORDER_WIDTHS[1],
             shape_filled: false,
+            marker_style: MarkerStyle::Highlight,
             marker_color_idx: 0,
             marker_width_idx: Some(1),
             marker_width_pt: MARKER_WIDTHS[1],
@@ -2261,6 +2420,7 @@ fn aspect_plugin_is_collapsed_by_default_and_expands_on_click() {
         Locale::ZhCn,
         EmojiPickerLayoutParams::default(),
         AspectBarParams::default(),
+        false,
     );
     assert!(
         collapsed
@@ -2284,6 +2444,7 @@ fn aspect_plugin_is_collapsed_by_default_and_expands_on_click() {
         Locale::ZhCn,
         EmojiPickerLayoutParams::default(),
         AspectBarParams { menu_open: true },
+        false,
     );
     let ab = expanded
         .aspect_bar_rect
@@ -2338,6 +2499,7 @@ fn emoji_picker_with_anchor_rect_opens_near_element_without_switching_tool() {
             anchor_rect: Some(variant_pill),
         },
         AspectBarParams::default(),
+        false,
     );
     let ep = layout
         .emoji_picker

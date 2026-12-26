@@ -24,6 +24,13 @@ type GlyphKey = (u8, u16, u32);
 #[cfg(not(target_os = "macos"))]
 type GlyphEntry = (Metrics, Box<[u8]>);
 #[cfg(target_os = "macos")]
+struct ComplexLineMetrics {
+    width: u32,
+    height: u32,
+    optical_center: Option<(f32, f32)>,
+}
+
+#[cfg(target_os = "macos")]
 struct ComplexLineVariant {
     size_key: u32,
     mono: bool,
@@ -444,38 +451,76 @@ impl TextEngine {
         text: &str,
         size_px: f32,
         mono: bool,
-    ) -> Option<(u32, u32)> {
+        bold: bool,
+    ) -> Option<ComplexLineMetrics> {
         let size_key = (size_px * 10.0).round().max(10.0) as u32;
         {
             let guard = self
                 .complex_cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(v) = guard.get(text, size_key, mono, false) {
-                return Some((v.width, v.height));
+            if let Some(v) = guard.get(text, size_key, mono, bold) {
+                return Some(ComplexLineMetrics {
+                    width: v.width,
+                    height: v.height,
+                    optical_center: v.optical_center,
+                });
             }
         }
-        let (w, h, alpha) = rasterize_complex_line_macos(text, size_px, mono, false)?;
+        let (w, h, alpha) = rasterize_complex_line_macos(text, size_px, mono, bold)?;
+        let optical_center = alpha_optical_center(&alpha, w, h);
         let mut guard = self
             .complex_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.insert(text, size_key, mono, false, w, h, alpha);
-        Some((w, h))
+        guard.insert(text, size_key, mono, bold, w, h, alpha);
+        Some(ComplexLineMetrics {
+            width: w,
+            height: h,
+            optical_center,
+        })
+    }
+
+    /// 计算用于单行/多行底板标签垂直光学居中的参考偏移量 (行中心减去返回值即得绘制 `y`).
+    #[must_use]
+    pub fn line_optical_center_y(&self, size_px: f32, mono: bool, bold: bool) -> f32 {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(m) = self.rasterize_complex_line_cached("已H", size_px, mono, bold) {
+                return m.optical_center.map_or(m.height as f32 * 0.5, |(_, cy)| cy);
+            }
+            size_px * 0.5
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (mono, bold);
+            let ascent = self
+                .ui_font()
+                .or_else(|| self.mono_font())
+                .and_then(|f| f.horizontal_line_metrics(size_px))
+                .map_or(size_px * 0.82, |m| m.ascent);
+            ascent * 0.62
+        }
     }
 
     /// 测量渲染文本所需像素宽高 `(width, height)`.
     #[must_use]
     pub fn measure(&self, text: &str, size_px: f32, mono: bool) -> (f32, f32) {
+        self.measure_styled(text, size_px, mono, false)
+    }
+
+    /// 按指定字重测量渲染文本所需像素宽高 `(width, height)` (`bold` 在 macOS 使用 `NSFontWeightSemibold`).
+    #[must_use]
+    pub fn measure_styled(&self, text: &str, size_px: f32, mono: bool, bold: bool) -> (f32, f32) {
         #[cfg(target_os = "macos")]
         {
             if text.is_empty() {
                 return (0.0, size_px * 1.15);
             }
             if Self::should_use_macos_native_line(text)
-                && let Some((w, h)) = self.rasterize_complex_line_cached(text, size_px, mono)
+                && let Some(m) = self.rasterize_complex_line_cached(text, size_px, mono, bold)
             {
-                return (w as f32, h as f32);
+                return (m.width as f32, m.height as f32);
             }
             let px = (size_px / 8.0).max(1.0);
             let w = (text.chars().count() as f32) * 6.0 * px;
@@ -483,6 +528,7 @@ impl TextEngine {
         }
         #[cfg(not(target_os = "macos"))]
         {
+            let _ = bold;
             if self.ui_font().is_none() && self.mono_font().is_none() {
                 let px = (size_px / 8.0).max(1.0);
                 let w = (text.chars().count() as f32) * 6.0 * px;
@@ -638,6 +684,22 @@ impl TextEngine {
         color: [u8; 4],
         mono: bool,
     ) {
+        self.draw_styled(pm, text, x, y, size_px, color, mono, false);
+    }
+
+    /// 按指定字重绘制抗锯齿文本至预乘 RGBA `PixmapMut` (`bold` 在 macOS 使用 `NSFontWeightSemibold`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_styled(
+        &self,
+        pm: &mut PixmapMut<'_>,
+        text: &str,
+        x: f32,
+        y: f32,
+        size_px: f32,
+        color: [u8; 4],
+        mono: bool,
+        bold: bool,
+    ) {
         #[cfg(target_os = "macos")]
         {
             if text.is_empty() {
@@ -652,20 +714,20 @@ impl TextEngine {
                         .complex_cache
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(v) = guard.get(text, size_key, mono, false) {
+                    if let Some(v) = guard.get(text, size_key, mono, bold) {
                         blit_alpha_mask(pm, &v.alpha, v.width, v.height, x0, y0, color);
                         return;
                     }
                 }
                 if let Some((bw, bh, alpha)) =
-                    rasterize_complex_line_macos(text, size_px, mono, false)
+                    rasterize_complex_line_macos(text, size_px, mono, bold)
                 {
                     blit_alpha_mask(pm, &alpha, bw, bh, x0, y0, color);
                     let mut guard = self
                         .complex_cache
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.insert(text, size_key, mono, false, bw, bh, alpha);
+                    guard.insert(text, size_key, mono, bold, bw, bh, alpha);
                     return;
                 }
             }
@@ -674,6 +736,7 @@ impl TextEngine {
         }
         #[cfg(not(target_os = "macos"))]
         {
+            let _ = bold;
             if self.ui_font().is_none() && self.mono_font().is_none() {
                 let px = (size_px / 8.0).max(1.0);
                 draw_bitmap_fallback(pm, text, x, y, px, color);

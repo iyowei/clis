@@ -5,7 +5,7 @@ use tiny_skia::{
 };
 
 use crate::coords::CanvasLocalPt;
-use crate::plugin::{AnnotateShapeKind, ArrowStyle, StickerKind};
+use crate::plugin::{AnnotateShapeKind, ArrowStyle, MarkerStyle, StickerKind, TextStyle};
 use crate::text::TextEngine;
 
 #[inline]
@@ -407,36 +407,128 @@ fn build_rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Optio
     pb.finish()
 }
 
-/// 荧光半透明马克笔笔迹 (支持苹果 Preview 风格智能贴字圆角高亮条与自由圆头单路径笔触).
+/// 荧光马克笔 / 波浪下划线 / 手绘下划线统一绘制入口 (支持文字吸附与自由手绘).
 pub fn draw_marker_stroke(
     pm: &mut PixmapMut<'_>,
     points: &[CanvasLocalPt],
     color: [u8; 4],
     width_px: f32,
     snapped: bool,
+    style: MarkerStyle,
 ) {
     if points.is_empty() || width_px < 1.0 {
         return;
     }
     if snapped && points.len() == 2 {
         let x1 = points[0].x.min(points[1].x);
-        let x2 = points[0].x.max(points[1].x);
+        let x2 = points[0].x.max(points[1].x).max(x1 + 6.0);
         let mid_y = (points[0].y + points[1].y) * 0.5;
         let h = width_px.clamp(6.0, 240.0);
-        let w = (x2 - x1).max(6.0);
-        let r = (h * 0.20).clamp(2.5, 10.0);
-        let ink = [color[0], color[1], color[2], 108];
-        if let Some(bar) = build_rounded_rect_path(x1, mid_y - h * 0.5, w, h, r) {
-            fill_solid(pm, &bar, ink);
+        match style {
+            MarkerStyle::Highlight => {
+                let w = x2 - x1;
+                let r = (h * 0.20).clamp(2.5, 10.0);
+                let ink = [color[0], color[1], color[2], 108];
+                if let Some(bar) = build_rounded_rect_path(x1, mid_y - h * 0.5, w, h, r) {
+                    fill_solid(pm, &bar, ink);
+                }
+            }
+            MarkerStyle::Wave => {
+                let base_y = mid_y + h * 0.36;
+                let amp = (h * 0.105).clamp(2.2, 6.2);
+                let half_period = (amp * 2.2).clamp(4.8, 12.0);
+                let stroke_w = (h * 0.095).clamp(2.0, 5.0);
+                if let Some(path) = build_wave_line_path(x1, x2, base_y, amp, half_period) {
+                    let st = Stroke {
+                        width: stroke_w,
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    };
+                    stroke_solid(pm, &path, [color[0], color[1], color[2], 238], &st);
+                }
+            }
+            MarkerStyle::Underline => {
+                let base_y = mid_y + h * 0.34;
+                let stroke_w = (h * 0.11).clamp(2.2, 5.5);
+                let seed = anchor_seed(x1, base_y);
+                if let Some(path) = build_sketch_underline_path(x1, base_y, x2, base_y, seed) {
+                    let st = Stroke {
+                        width: stroke_w,
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    };
+                    stroke_solid(pm, &path, [color[0], color[1], color[2], 242], &st);
+                }
+            }
         }
         return;
     }
-    let ink = [color[0], color[1], color[2], 112];
-    if points.len() == 1 {
-        if let Some(dot) = build_circle_path(points[0].x, points[0].y, width_px * 0.5) {
-            fill_solid(pm, &dot, ink);
+
+    match style {
+        MarkerStyle::Highlight => {
+            let ink = [color[0], color[1], color[2], 112];
+            if points.len() == 1 {
+                if let Some(dot) = build_circle_path(points[0].x, points[0].y, width_px * 0.5) {
+                    fill_solid(pm, &dot, ink);
+                }
+                return;
+            }
+            if let Some(path) = build_smooth_polyline_path(points) {
+                let stroke = Stroke {
+                    width: width_px.clamp(4.0, 72.0),
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                };
+                stroke_solid(pm, &path, ink, &stroke);
+            }
         }
-        return;
+        MarkerStyle::Wave => {
+            let stroke_w = (width_px * 0.22).clamp(2.0, 6.2);
+            let amp = (width_px * 0.19).clamp(2.4, 7.5);
+            let half_period = (amp * 2.2).clamp(5.2, 14.0);
+            if points.len() == 1 {
+                if let Some(dot) = build_circle_path(points[0].x, points[0].y, stroke_w * 0.55) {
+                    fill_solid(pm, &dot, [color[0], color[1], color[2], 238]);
+                }
+                return;
+            }
+            if let Some(path) = build_freehand_wave_path(points, amp, half_period) {
+                let stroke = Stroke {
+                    width: stroke_w,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                };
+                stroke_solid(pm, &path, [color[0], color[1], color[2], 238], &stroke);
+            }
+        }
+        MarkerStyle::Underline => {
+            let stroke_w = (width_px * 0.24).clamp(2.2, 7.0);
+            if points.len() == 1 {
+                if let Some(dot) = build_circle_path(points[0].x, points[0].y, stroke_w * 0.55) {
+                    fill_solid(pm, &dot, [color[0], color[1], color[2], 242]);
+                }
+                return;
+            }
+            if let Some(path) = build_smooth_polyline_path(points) {
+                let stroke = Stroke {
+                    width: stroke_w,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                };
+                stroke_solid(pm, &path, [color[0], color[1], color[2], 242], &stroke);
+            }
+        }
+    }
+}
+
+fn build_smooth_polyline_path(points: &[CanvasLocalPt]) -> Option<Path> {
+    if points.len() < 2 {
+        return None;
     }
     let mut pb = PathBuilder::new();
     pb.move_to(points[0].x, points[0].y);
@@ -451,15 +543,95 @@ pub fn draw_marker_stroke(
         let last = points[points.len() - 1];
         pb.line_to(last.x, last.y);
     }
-    if let Some(path) = pb.finish() {
-        let stroke = Stroke {
-            width: width_px.clamp(4.0, 72.0),
-            line_cap: LineCap::Round,
-            line_join: LineJoin::Round,
-            ..Stroke::default()
-        };
-        stroke_solid(pm, &path, ink, &stroke);
+    pb.finish()
+}
+
+fn build_sketch_underline_path(x1: f32, y1: f32, x2: f32, y2: f32, seed: u64) -> Option<Path> {
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    let len = dx.hypot(dy);
+    if len < 3.0 {
+        return None;
     }
+    let ux = dx / len;
+    let uy = dy / len;
+    let px = -uy;
+    let py = ux;
+    // 下划线保持克制振幅, 贴紧文字基线不向下大幅偏移
+    let bow = mix_unit(seed ^ 0x411) * (len * 0.008).clamp(0.5, 2.4);
+    let wave = mix_unit(seed ^ 0x823) * (len * 0.006).clamp(0.4, 1.8);
+    let mut pb = PathBuilder::new();
+    pb.move_to(x1, y1 + mix_unit(seed ^ 0x17) * 0.8);
+    pb.cubic_to(
+        x1 + dx * 0.33 + px * (bow + wave),
+        y1 + dy * 0.33 + py * (bow + wave),
+        x1 + dx * 0.67 + px * (bow - wave * 0.7),
+        y1 + dy * 0.67 + py * (bow - wave * 0.7),
+        x2,
+        y2 + mix_unit(seed ^ 0x29) * 0.8,
+    );
+    pb.finish()
+}
+
+fn build_wave_line_path(x1: f32, x2: f32, base_y: f32, amp: f32, half_period: f32) -> Option<Path> {
+    let span = x2 - x1;
+    if span < 3.0 || half_period < 2.0 {
+        return None;
+    }
+    let mut pb = PathBuilder::new();
+    pb.move_to(x1, base_y);
+    let mut cur_x = x1;
+    let mut sign = 1.0_f32;
+    while cur_x < x2 {
+        let next_x = (cur_x + half_period).min(x2);
+        let seg = next_x - cur_x;
+        let eff_amp = amp * (seg / half_period).clamp(0.2, 1.0);
+        let ctrl_x = cur_x + seg * 0.5;
+        let ctrl_y = base_y + sign * eff_amp * 1.45;
+        pb.quad_to(ctrl_x, ctrl_y, next_x, base_y);
+        cur_x = next_x;
+        sign = -sign;
+    }
+    pb.finish()
+}
+
+fn build_freehand_wave_path(points: &[CanvasLocalPt], amp: f32, half_period: f32) -> Option<Path> {
+    if points.len() < 2 || half_period < 2.0 {
+        return None;
+    }
+    let step = (half_period * 0.25).max(1.5);
+    let mut wave_pts: Vec<CanvasLocalPt> = Vec::new();
+    let mut acc_len = 0.0_f32;
+    let mut next_sample = 0.0_f32;
+    for win in points.windows(2) {
+        let a = win[0];
+        let b = win[1];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let seg_len = dx.hypot(dy);
+        if seg_len < 0.01 {
+            continue;
+        }
+        let nx = -dy / seg_len;
+        let ny = dx / seg_len;
+        while next_sample <= acc_len + seg_len {
+            let t = ((next_sample - acc_len) / seg_len).clamp(0.0, 1.0);
+            let bx = a.x + dx * t;
+            let by = a.y + dy * t;
+            let phase = (next_sample / half_period) * std::f32::consts::PI;
+            let off = phase.sin() * amp;
+            wave_pts.push(CanvasLocalPt {
+                x: bx + nx * off,
+                y: by + ny * off,
+            });
+            next_sample += step;
+        }
+        acc_len += seg_len;
+    }
+    if wave_pts.len() < 2 {
+        return None;
+    }
+    build_smooth_polyline_path(&wave_pts)
 }
 
 /// 模切序号步骤贴纸 (`1`, `2`, `3`...), 带纯白模切外圈、软投影与高对比居中编号.
@@ -859,9 +1031,14 @@ pub fn clamp_char_boundary(text: &str, byte_idx: usize) -> usize {
     idx
 }
 
-/// 计算指定光标字节偏移相对于文字左上角 `pos` 的像素坐标 `(x_offset, y_offset)`.
+/// 按字重计算指定光标字节偏移相对于文字左上角 `pos` 的像素坐标 `(x_offset, y_offset)`.
 #[must_use]
-pub fn text_cursor_visual_offset(text: &str, cursor_byte: usize, font_px: f32) -> (f32, f32) {
+pub fn text_cursor_visual_offset_styled(
+    text: &str,
+    cursor_byte: usize,
+    font_px: f32,
+    bold: bool,
+) -> (f32, f32) {
     let eng = TextEngine::global();
     let line_h = (font_px * 1.24).max(16.0);
     let idx = clamp_char_boundary(text, cursor_byte);
@@ -871,18 +1048,19 @@ pub fn text_cursor_visual_offset(text: &str, cursor_byte: usize, font_px: f32) -
     let x = if line_prefix.is_empty() {
         0.0
     } else {
-        eng.measure(line_prefix, font_px, false).0
+        eng.measure_styled(line_prefix, font_px, false, bold).0
     };
     (x, (line_idx as f32) * line_h)
 }
 
-/// 根据鼠标点击位置 (画布局部坐标) 反推多行文字中最接近的 UTF-8 光标字节偏移.
+/// 按字重反推多行文字中最接近的 UTF-8 光标字节偏移.
 #[must_use]
-pub fn hit_test_text_cursor(
+pub fn hit_test_text_cursor_styled(
     text: &str,
     pos: CanvasLocalPt,
     font_px: f32,
     pt: CanvasLocalPt,
+    bold: bool,
 ) -> usize {
     if text.is_empty() {
         return 0;
@@ -911,7 +1089,9 @@ pub fn hit_test_text_cursor(
     let mut prev_byte = 0usize;
     for (byte_idx, ch) in line_str.char_indices() {
         let next_byte = byte_idx + ch.len_utf8();
-        let next_w = eng.measure(&line_str[..next_byte], font_px, false).0;
+        let next_w = eng
+            .measure_styled(&line_str[..next_byte], font_px, false, bold)
+            .0;
         let mid = (prev_w + next_w) * 0.5;
         if rel_x < mid {
             return line_start + prev_byte;
@@ -929,6 +1109,58 @@ pub fn text_edit_box_padding(font_px: f32) -> (f32, f32) {
         (font_px * 0.38).clamp(8.0, 20.0),
         (font_px * 0.24).clamp(5.0, 14.0),
     )
+}
+
+/// 圆角标签底板 (`TextStyle::Badge`) 内边距 `(pad_x, pad_y)` (供渲染、包围盒、命中、缩放与夹紧共用单源).
+#[must_use]
+pub fn text_badge_padding(font_px: f32) -> (f32, f32) {
+    (
+        (font_px * 0.56).clamp(10.0, 48.0),
+        (font_px * 0.30).clamp(6.0, 28.0),
+    )
+}
+
+/// 按底板背景色亮度自动选取高对比度文字前景色 (亮底用深炭字, 深/艳底用纯白字).
+#[must_use]
+pub fn text_badge_contrast_fg(bg: [u8; 4]) -> [u8; 4] {
+    let luma = 0.299 * f32::from(bg[0]) + 0.587 * f32::from(bg[1]) + 0.114 * f32::from(bg[2]);
+    if luma > 180.0 {
+        [28, 28, 32, 255]
+    } else {
+        [255, 255, 255, 255]
+    }
+}
+
+/// 计算 `TextStyle::Badge` 圆角矩形半径 (单行约高 30%, 多行不随总高度失控膨胀).
+#[must_use]
+pub fn text_badge_corner_radius(font_px: f32, box_h: f32) -> f32 {
+    let line_h = (font_px * 1.24).max(16.0);
+    let (_, pad_y) = text_badge_padding(font_px);
+    let ref_h = (line_h + pad_y * 2.0).min(box_h);
+    (ref_h * 0.30).clamp(6.0, 24.0).min(box_h * 0.5)
+}
+
+/// 计算文字标注在给定风格下的完整外接矩形 `(x, y, w, h)` (供选中框、手柄、点击命中共用).
+#[must_use]
+pub fn text_sticker_box(
+    pos: CanvasLocalPt,
+    text: &str,
+    font_px: f32,
+    style: TextStyle,
+) -> (f32, f32, f32, f32) {
+    let (cw, ch) = measure_text_sticker_styled(text, font_px, style);
+    match style {
+        TextStyle::Badge => {
+            let (pad_x, pad_y) = text_badge_padding(font_px);
+            (
+                pos.x - pad_x,
+                pos.y - pad_y,
+                cw + pad_x * 2.0,
+                ch + pad_y * 2.0,
+            )
+        }
+        TextStyle::Sticker => (pos.x, pos.y, cw, ch),
+    }
 }
 
 fn draw_text_edit_chrome(
@@ -990,7 +1222,69 @@ fn draw_text_edit_chrome(
     }
 }
 
-/// Skitch 模切贴纸文字渲染: 多角度纯白轮廓描边 + 柔暗抬升阴影, 确保任何色彩(包括炭黑)在深/浅底图上均高对比可辨.
+fn draw_text_badge_chrome(
+    pm: &mut PixmapMut<'_>,
+    pos: CanvasLocalPt,
+    content_w: f32,
+    content_h: f32,
+    bg_color: [u8; 4],
+    font_px: f32,
+    cursor_visible: bool,
+) {
+    let (pad_x, pad_y) = text_badge_padding(font_px);
+    let x = pos.x - pad_x;
+    let y = pos.y - pad_y;
+    let w = content_w + pad_x * 2.0;
+    let h = content_h + pad_y * 2.0;
+    let radius = text_badge_corner_radius(font_px, h);
+    let shadow_dy = (font_px * 0.16).clamp(2.5, 9.0);
+
+    // 1. 多层柔和扩散投影 (无白边描边, 还原悬浮圆角标签质感)
+    for (expand, dy, alpha) in [
+        (shadow_dy * 1.9, shadow_dy * 0.85, 16_u8),
+        (shadow_dy * 0.95, shadow_dy * 0.80, 26_u8),
+        (shadow_dy * 0.35, shadow_dy * 0.45, 34_u8),
+    ] {
+        let sx = x - expand * 0.5;
+        let sy = y - expand * 0.5 + dy;
+        let sw = w + expand;
+        let sh = h + expand;
+        let sr = (radius + expand * 0.45).min(sh * 0.5);
+        if let Some(sp) = build_rounded_rect_path(sx, sy, sw, sh, sr) {
+            fill_solid(pm, &sp, [0, 0, 0, alpha]);
+        }
+    }
+
+    // 2. 实色圆角底板
+    if let Some(bg) = build_rounded_rect_path(x, y, w, h, radius) {
+        fill_solid(pm, &bg, [bg_color[0], bg_color[1], bg_color[2], 255]);
+        if cursor_visible {
+            let border_w = (font_px * 0.065).clamp(1.6, 2.6);
+            stroke_solid(
+                pm,
+                &bg,
+                [255, 255, 255, 165],
+                &Stroke {
+                    width: border_w + 1.4,
+                    ..Stroke::default()
+                },
+            );
+            stroke_solid(
+                pm,
+                &bg,
+                [10, 132, 255, 245],
+                &Stroke {
+                    width: border_w,
+                    ..Stroke::default()
+                },
+            );
+        }
+    }
+}
+
+/// 文字标注统一渲染入口:
+/// - `TextStyle::Badge` (默认): 圆角实色底板 + 柔和扩散投影 + 自动高对比半粗文字 (无白边描边)
+/// - `TextStyle::Sticker`: 模切纯白描边 + 柔暗抬升阴影 + 饱和彩色文字
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text_sticker(
     pm: &mut PixmapMut<'_>,
@@ -999,32 +1293,55 @@ pub fn draw_text_sticker(
     preedit: Option<&str>,
     color: [u8; 4],
     font_px: f32,
+    style: TextStyle,
     cursor_visible: bool,
     cursor_byte: Option<usize>,
     placeholder: Option<&str>,
 ) {
     let eng = TextEngine::global();
     let line_h = (font_px * 1.24).max(16.0);
-    let outline_r = (font_px * 0.115).clamp(1.8, 4.4);
-    let shadow_dy = (outline_r * 0.9).clamp(1.5, 4.5);
+    let is_badge = style == TextStyle::Badge;
     let active_preedit = preedit.filter(|s| !s.is_empty());
 
     if text.is_empty() && active_preedit.is_none() {
         if cursor_visible {
-            let ph_w = placeholder.map_or(0.0, |ph| eng.measure(ph, font_px, false).0 + 8.0);
-            draw_text_edit_chrome(pm, pos, ph_w.max(font_px * 3.0), line_h, font_px);
-            if let Some(ph) = placeholder {
-                eng.draw(
-                    pm,
-                    ph,
-                    pos.x + 5.0,
-                    pos.y,
-                    font_px,
-                    [198, 204, 218, 225],
-                    false,
-                );
+            let ph_w =
+                placeholder.map_or(0.0, |ph| eng.measure_styled(ph, font_px, false, is_badge).0);
+            if is_badge {
+                let cw = ph_w.max(font_px * 3.0);
+                draw_text_badge_chrome(pm, pos, cw, line_h, color, font_px, true);
+                let fg = text_badge_contrast_fg(color);
+                let opt_cy = eng.line_optical_center_y(font_px, false, true);
+                let row_cy = pos.y + line_h * 0.5;
+                if let Some(ph) = placeholder {
+                    eng.draw_styled(
+                        pm,
+                        ph,
+                        pos.x + 3.0,
+                        row_cy - opt_cy,
+                        font_px,
+                        [fg[0], fg[1], fg[2], 155],
+                        false,
+                        true,
+                    );
+                }
+                let caret_h = (font_px * 1.12).max(16.0);
+                draw_text_caret(pm, pos.x, row_cy - caret_h * 0.5, font_px);
+            } else {
+                draw_text_edit_chrome(pm, pos, (ph_w + 8.0).max(font_px * 3.0), line_h, font_px);
+                if let Some(ph) = placeholder {
+                    eng.draw(
+                        pm,
+                        ph,
+                        pos.x + 5.0,
+                        pos.y,
+                        font_px,
+                        [198, 204, 218, 225],
+                        false,
+                    );
+                }
+                draw_text_caret(pm, pos.x, pos.y, font_px);
             }
-            draw_text_caret(pm, pos.x, pos.y, font_px);
         }
         return;
     }
@@ -1037,14 +1354,17 @@ pub fn draw_text_sticker(
     let base_prefix_w = if before_line_prefix.is_empty() {
         0.0
     } else {
-        eng.measure(before_line_prefix, font_px, false).0
+        eng.measure_styled(before_line_prefix, font_px, false, is_badge)
+            .0
     };
 
     let (display_owned, preedit_span_w, caret_x_offset) = if let Some(pe) = active_preedit {
         let mut combined_prefix = String::with_capacity(before_line_prefix.len() + pe.len());
         combined_prefix.push_str(before_line_prefix);
         combined_prefix.push_str(pe);
-        let full_w = eng.measure(&combined_prefix, font_px, false).0;
+        let full_w = eng
+            .measure_styled(&combined_prefix, font_px, false, is_badge)
+            .0;
         let span_w = (full_w - base_prefix_w).max(font_px * 0.45);
         let mut full = String::with_capacity(text.len() + pe.len());
         full.push_str(before);
@@ -1056,8 +1376,55 @@ pub fn draw_text_sticker(
     };
     let display_text = display_owned.as_deref().unwrap_or(text);
 
+    if is_badge {
+        let (cw, ch) = measure_text_sticker_styled(display_text, font_px, TextStyle::Badge);
+        let draw_w = if cursor_visible {
+            cw.max(caret_x_offset + 4.0)
+        } else {
+            cw
+        };
+        draw_text_badge_chrome(pm, pos, draw_w, ch, color, font_px, cursor_visible);
+        let fg = text_badge_contrast_fg(color);
+        let opt_cy = eng.line_optical_center_y(font_px, false, true);
+        for (idx, line) in display_text.split('\n').enumerate() {
+            if !line.is_empty() {
+                let row_cy = pos.y + (idx as f32 + 0.5) * line_h;
+                eng.draw_styled(pm, line, pos.x, row_cy - opt_cy, font_px, fg, false, true);
+            }
+        }
+        let caret_row_cy = pos.y + (caret_line_idx as f32 + 0.5) * line_h;
+        if preedit_span_w > 0.0
+            && let Some(ul) = tiny_skia::Rect::from_xywh(
+                pos.x + base_prefix_w,
+                caret_row_cy + font_px * 0.48,
+                preedit_span_w,
+                (font_px * 0.09).clamp(1.8, 3.5),
+            )
+        {
+            pm.fill_rect(ul, &solid_paint(fg), Transform::identity(), None);
+        }
+        if cursor_visible {
+            let caret_nudge = if after.is_empty() || after.starts_with('\n') {
+                1.5
+            } else {
+                0.0
+            };
+            let caret_h = (font_px * 1.12).max(16.0);
+            draw_text_caret(
+                pm,
+                pos.x + caret_x_offset + caret_nudge,
+                caret_row_cy - caret_h * 0.5,
+                font_px,
+            );
+        }
+        return;
+    }
+
+    let outline_r = (font_px * 0.115).clamp(1.8, 4.4);
+    let shadow_dy = (outline_r * 0.9).clamp(1.5, 4.5);
+
     if cursor_visible {
-        let (cw, ch) = measure_text_sticker(display_text, font_px);
+        let (cw, ch) = measure_text_sticker_styled(display_text, font_px, TextStyle::Sticker);
         draw_text_edit_chrome(pm, pos, cw.max(caret_x_offset + 6.0), ch, font_px);
     }
 
@@ -1153,24 +1520,30 @@ fn draw_text_caret(pm: &mut PixmapMut<'_>, x: f32, y: f32, font_px: f32) {
     }
 }
 
-/// 估算 `TextSticker` 多行文字的像素包围盒尺寸.
+/// 按文字视觉模式估算多行文字内容的像素宽高 (`Badge` 按半粗精确宽度无描边余量, `Sticker` 预留白边余量).
 #[must_use]
-pub fn measure_text_sticker(text: &str, font_px: f32) -> (f32, f32) {
+pub fn measure_text_sticker_styled(text: &str, font_px: f32, style: TextStyle) -> (f32, f32) {
     let eng = TextEngine::global();
     let line_h = (font_px * 1.24).max(16.0);
+    let is_badge = style == TextStyle::Badge;
     if text.is_empty() {
         return (font_px.max(24.0), line_h);
     }
     let lines: Vec<&str> = text.split('\n').collect();
-    let mut max_w = font_px * 0.8;
+    let mut max_w = if is_badge {
+        font_px * 0.5
+    } else {
+        font_px * 0.8
+    };
     for line in &lines {
-        let (lw, _) = eng.measure(line, font_px, false);
+        let (lw, _) = eng.measure_styled(line, font_px, false, is_badge);
         if lw > max_w {
             max_w = lw;
         }
     }
     let total_h = (lines.len() as f32) * line_h;
-    (max_w + font_px * 0.25, total_h.max(line_h))
+    let extra_w = if is_badge { 0.0 } else { font_px * 0.25 };
+    (max_w + extra_w, total_h.max(line_h))
 }
 
 #[cfg(test)]
@@ -1210,6 +1583,7 @@ mod tests {
             color,
             26.0,
             true,
+            MarkerStyle::Highlight,
         );
         draw_marker_stroke(
             &mut pm.as_mut(),
@@ -1220,6 +1594,7 @@ mod tests {
             color,
             26.0,
             true,
+            MarkerStyle::Highlight,
         );
         // 大号 Retina 标题条 (>72px) 须完整保留高度不被截断到 72px
         draw_marker_stroke(
@@ -1231,6 +1606,7 @@ mod tests {
             color,
             96.0,
             true,
+            MarkerStyle::Highlight,
         );
 
         let h1 = measure_vertical_alpha_span(&pm, 120, 10, 64);
@@ -1239,6 +1615,48 @@ mod tests {
         assert_eq!(h1, 26);
         assert_eq!(h2, 26);
         assert_eq!(h_big, 96);
+
+        // 波浪线与手绘下划线须落在文字底部且高不透明度可见
+        let mut wave_pm = tiny_skia::Pixmap::new(280, 100).expect("pixmap");
+        draw_marker_stroke(
+            &mut wave_pm.as_mut(),
+            &[
+                CanvasLocalPt { x: 20.0, y: 40.0 },
+                CanvasLocalPt { x: 240.0, y: 40.0 },
+            ],
+            color,
+            28.0,
+            true,
+            MarkerStyle::Wave,
+        );
+        let top_wave_ink = (0..38_u32)
+            .any(|y| (20..240_u32).any(|x| wave_pm.pixel(x, y).expect("px").alpha() > 40));
+        let bot_wave_ink = (42..70_u32)
+            .any(|y| (20..240_u32).any(|x| wave_pm.pixel(x, y).expect("px").alpha() > 180));
+        assert!(
+            !top_wave_ink && bot_wave_ink,
+            "wave must sit cleanly below midline"
+        );
+
+        let mut ul_pm = tiny_skia::Pixmap::new(280, 100).expect("pixmap");
+        draw_marker_stroke(
+            &mut ul_pm.as_mut(),
+            &[
+                CanvasLocalPt { x: 20.0, y: 40.0 },
+                CanvasLocalPt { x: 240.0, y: 40.0 },
+            ],
+            color,
+            28.0,
+            true,
+            MarkerStyle::Underline,
+        );
+        let ul_ink = (44..66_u32)
+            .filter(|&y| ul_pm.pixel(120, y).expect("px").alpha() > 180)
+            .count();
+        assert!(
+            (2..=8).contains(&ul_ink),
+            "underline stroke thickness unexpected: {ul_ink}"
+        );
     }
 
     #[test]
@@ -1249,18 +1667,30 @@ mod tests {
 
         // 左侧越界回退行首, 右侧越界落行尾
         assert_eq!(
-            hit_test_text_cursor(text, pos, font_px, CanvasLocalPt { x: 10.0, y: 65.0 }),
+            hit_test_text_cursor_styled(
+                text,
+                pos,
+                font_px,
+                CanvasLocalPt { x: 10.0, y: 65.0 },
+                false,
+            ),
             0
         );
         assert_eq!(
-            hit_test_text_cursor(text, pos, font_px, CanvasLocalPt { x: 999.0, y: 65.0 }),
+            hit_test_text_cursor_styled(
+                text,
+                pos,
+                font_px,
+                CanvasLocalPt { x: 999.0, y: 65.0 },
+                false,
+            ),
             "你好世界".len()
         );
 
         // 对每个合法字符边界, 其 visual_offset 附近点击应精确映射回同一字节偏移
         for (byte_idx, _) in text.char_indices() {
-            let (ox, oy) = text_cursor_visual_offset(text, byte_idx, font_px);
-            let mapped = hit_test_text_cursor(
+            let (ox, oy) = text_cursor_visual_offset_styled(text, byte_idx, font_px, false);
+            let mapped = hit_test_text_cursor_styled(
                 text,
                 pos,
                 font_px,
@@ -1268,6 +1698,7 @@ mod tests {
                     x: pos.x + ox + 0.5,
                     y: pos.y + oy + font_px * 0.5,
                 },
+                false,
             );
             assert_eq!(mapped, byte_idx, "mismatch at byte {byte_idx}");
         }
@@ -1281,6 +1712,7 @@ mod tests {
             Some("zhong"),
             [255, 59, 48, 255],
             font_px,
+            TextStyle::Sticker,
             true,
             Some("你好".len()),
             None,
@@ -1296,6 +1728,7 @@ mod tests {
             None,
             [255, 59, 48, 255],
             28.0,
+            TextStyle::Sticker,
             true,
             Some(0),
             Some("输入标注文字..."),
@@ -1305,6 +1738,100 @@ mod tests {
             backdrop_px.alpha() >= 200,
             "active text editor must render opaque backdrop behind placeholder"
         );
+    }
+
+    #[test]
+    fn text_badge_renders_rounded_pill_with_auto_contrast_and_soft_shadow() {
+        let pos = CanvasLocalPt { x: 60.0, y: 60.0 };
+        let font_px = 32.0;
+        let text = "已通过验收";
+        let (bx, by, bw, bh) = text_sticker_box(pos, text, font_px, TextStyle::Badge);
+        let (pad_x, pad_y) = text_badge_padding(font_px);
+        assert!(bx < pos.x && by < pos.y && bw > font_px * 3.0 && bh > font_px + pad_y);
+
+        // 1. 深炭黑底板: 纯色深底 + 自动纯白文字 + 柔和暗影 + 无纯白模切外描边
+        let mut dark_pm = tiny_skia::Pixmap::new(400, 180).expect("pixmap");
+        draw_text_sticker(
+            &mut dark_pm.as_mut(),
+            pos,
+            text,
+            None,
+            [28, 28, 32, 255],
+            font_px,
+            TextStyle::Badge,
+            false,
+            None,
+            None,
+        );
+        let edge_px = dark_pm
+            .pixel((bx + pad_x * 0.4) as u32, (by + bh * 0.5) as u32)
+            .expect("inside dark badge padding");
+        assert_eq!(edge_px.alpha(), 255);
+        assert!(edge_px.red() <= 35 && edge_px.blue() <= 40);
+
+        // 底板正下方外侧应存在柔和半透明暗影且无不透明白边
+        let shadow_px = dark_pm
+            .pixel((bx + bw * 0.5) as u32, (by + bh + 3.0) as u32)
+            .expect("below dark badge");
+        assert!(
+            shadow_px.alpha() > 0 && shadow_px.alpha() < 120 && shadow_px.red() < 10,
+            "badge must cast soft dark shadow without white rim: {shadow_px:?}"
+        );
+
+        // 文字区域内部须存在高亮度纯白字形像素
+        let has_white_text = (pos.y as u32..((by + bh - pad_y * 0.5) as u32)).any(|y| {
+            (pos.x as u32..((bx + bw - pad_x) as u32)).any(|x| {
+                let p = dark_pm.pixel(x, y).expect("pixel");
+                p.red() > 210 && p.green() > 210 && p.blue() > 210
+            })
+        });
+        assert!(has_white_text, "dark badge must render crisp white text");
+
+        // 2. 亮黄底板: 自动切换深炭黑文字
+        let mut yellow_pm = tiny_skia::Pixmap::new(400, 180).expect("pixmap");
+        draw_text_sticker(
+            &mut yellow_pm.as_mut(),
+            pos,
+            text,
+            None,
+            [255, 204, 0, 255],
+            font_px,
+            TextStyle::Badge,
+            false,
+            None,
+            None,
+        );
+        let has_dark_text = (pos.y as u32..((by + bh - pad_y * 0.5) as u32)).any(|y| {
+            (pos.x as u32..((bx + bw - pad_x) as u32)).any(|x| {
+                let p = yellow_pm.pixel(x, y).expect("pixel");
+                p.alpha() == 255 && p.red() < 60 && p.green() < 60 && p.blue() < 65
+            })
+        });
+        assert!(has_dark_text, "yellow badge must render dark contrast text");
+        assert_eq!(
+            text_badge_contrast_fg([28, 28, 32, 255]),
+            [255, 255, 255, 255]
+        );
+        assert_eq!(
+            text_badge_contrast_fg([255, 204, 0, 255]),
+            [28, 28, 32, 255]
+        );
+
+        // 3. Badge 半粗字体光标定位往返对齐
+        for (byte_idx, _) in text.char_indices() {
+            let (ox, oy) = text_cursor_visual_offset_styled(text, byte_idx, font_px, true);
+            let mapped = hit_test_text_cursor_styled(
+                text,
+                pos,
+                font_px,
+                CanvasLocalPt {
+                    x: pos.x + ox + 0.5,
+                    y: pos.y + oy + font_px * 0.5,
+                },
+                true,
+            );
+            assert_eq!(mapped, byte_idx, "bold badge cursor mismatch at {byte_idx}");
+        }
     }
 
     #[test]

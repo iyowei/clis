@@ -177,6 +177,7 @@ pub enum ToolbarHit {
     ShapeBoxFilled(bool),
     ShapeBoxWidth(usize),
     ShapeBoxFreeWidth,
+    MarkerStyleMode(MarkerStyle),
     MarkerWidth(usize),
     MarkerFreeWidth,
     MarkerTextSnap,
@@ -184,6 +185,7 @@ pub enum ToolbarHit {
     CounterInc,
     CounterValuePill,
     CounterSize(usize),
+    TextStyleMode(TextStyle),
     TextFontSize(usize),
     TextFreeSize,
     ToolColor(usize),
@@ -202,6 +204,9 @@ pub enum ToolbarHit {
     HighlightRounded(bool),
     HighlightRadiusSlider,
     HighlightOutline,
+    HighlightOutlineColor(usize),
+    HighlightOutlineWidth(usize),
+    HighlightOutlineFreeWidth,
     HighlightDimPreset(usize),
     LoupeDragToggle(LoupeDragMode),
     LoupeZoom(usize),
@@ -229,10 +234,14 @@ pub enum ElementVariantHit {
     ShapeFilled(bool),
     StickerKind(StickerKind),
     StickerPointer,
+    TextStyle(TextStyle),
     HighlightRounded(bool),
     HighlightRadiusStep(i8),
     HighlightOutline,
+    HighlightOutlineColor(usize),
+    HighlightOutlineWidth(usize),
     HighlightDim(usize),
+    MarkerStyle(MarkerStyle),
     LoupeDrag(LoupeDragMode),
     LoupeZoom(usize),
     MosaicBlock(usize),
@@ -363,6 +372,7 @@ impl ToolbarLayout {
             locale,
             EmojiPickerLayoutParams::default(),
             AspectBarParams::default(),
+            false,
         )
     }
 
@@ -378,6 +388,7 @@ impl ToolbarLayout {
         _locale: Locale,
         picker: EmojiPickerLayoutParams<'_>,
         aspect: AspectBarParams,
+        highlight_outline: bool,
     ) -> Self {
         if selection.w == 0 || selection.h == 0 || mon_w == 0 || mon_h == 0 {
             return Self::default();
@@ -802,11 +813,16 @@ impl ToolbarLayout {
                 })
             }
             Some(ActiveTool::Marker) if enabled.marker => {
+                let style_pill = px(26.0);
                 let w_pill = px(24.0);
                 let free_w = px(52.0);
                 let snap_w = px(28.0);
                 let pill_h = px(22.0);
+                let styles = MarkerStyle::ALL;
                 let sub_w = pad_x * 2
+                    + (styles.len() as i32) * style_pill
+                    + ((styles.len() as i32) - 1) * gap
+                    + sep_gap
                     + swatches_total_w
                     + sep_gap
                     + (MARKER_WIDTHS.len() as i32) * w_pill
@@ -817,11 +833,28 @@ impl ToolbarLayout {
                 let ideal_x = anchor_center_x - sub_w / 3;
                 let sub_x = ideal_x.clamp(margin, (mon_wi - sub_w - margin).max(margin));
                 let mut sx = sub_x + pad_x;
+                let py = sub_y + (sub_h - pill_h) / 2;
+                for (i, &st) in styles.iter().enumerate() {
+                    boxes.push(HitBox {
+                        rect: PhysicalRect {
+                            x: sx,
+                            y: py,
+                            w: u32::try_from(style_pill).unwrap_or(1),
+                            h: u32::try_from(pill_h).unwrap_or(1),
+                        },
+                        hit: ToolbarHit::MarkerStyleMode(st),
+                    });
+                    sx += style_pill;
+                    if i + 1 < styles.len() {
+                        sx += gap;
+                    }
+                }
+                sub_dividers_x.push((sx + sep_gap / 2, sub_y + px(8.0), sub_y + sub_h - px(8.0)));
+                sx += sep_gap;
                 let sy = sub_y + (sub_h - sw_size) / 2;
                 push_swatches(&mut boxes, &mut sx, sy, true);
                 sub_dividers_x.push((sx + sep_gap / 2, sub_y + px(8.0), sub_y + sub_h - px(8.0)));
                 sx += sep_gap;
-                let py = sub_y + (sub_h - pill_h) / 2;
                 for i in 0..MARKER_WIDTHS.len() {
                     boxes.push(HitBox {
                         rect: PhysicalRect {
@@ -939,10 +972,15 @@ impl ToolbarLayout {
                 })
             }
             Some(ActiveTool::Text) if enabled.text => {
+                let mode_pill = px(26.0);
                 let sz_pill = px(26.0);
                 let free_w = px(52.0);
                 let pill_h = px(22.0);
+                let styles = TextStyle::ALL;
                 let sub_w = pad_x * 2
+                    + (styles.len() as i32) * mode_pill
+                    + ((styles.len() as i32) - 1) * gap
+                    + sep_gap
                     + swatches_total_w
                     + sep_gap
                     + (TEXT_FONT_SIZES.len() as i32) * sz_pill
@@ -951,11 +989,28 @@ impl ToolbarLayout {
                 let ideal_x = anchor_center_x - sub_w / 3;
                 let sub_x = ideal_x.clamp(margin, (mon_wi - sub_w - margin).max(margin));
                 let mut sx = sub_x + pad_x;
+                let py = sub_y + (sub_h - pill_h) / 2;
+                for (i, &st) in styles.iter().enumerate() {
+                    boxes.push(HitBox {
+                        rect: PhysicalRect {
+                            x: sx,
+                            y: py,
+                            w: u32::try_from(mode_pill).unwrap_or(1),
+                            h: u32::try_from(pill_h).unwrap_or(1),
+                        },
+                        hit: ToolbarHit::TextStyleMode(st),
+                    });
+                    sx += mode_pill;
+                    if i + 1 < styles.len() {
+                        sx += gap;
+                    }
+                }
+                sub_dividers_x.push((sx + sep_gap / 2, sub_y + px(8.0), sub_y + sub_h - px(8.0)));
+                sx += sep_gap;
                 let sy = sub_y + (sub_h - sw_size) / 2;
                 push_swatches(&mut boxes, &mut sx, sy, true);
                 sub_dividers_x.push((sx + sep_gap / 2, sub_y + px(8.0), sub_y + sub_h - px(8.0)));
                 sx += sep_gap;
-                let py = sub_y + (sub_h - pill_h) / 2;
                 for i in 0..TEXT_FONT_SIZES.len() {
                     boxes.push(HitBox {
                         rect: PhysicalRect {
@@ -1253,7 +1308,21 @@ impl ToolbarLayout {
                 let pill_w = px(26.0);
                 let slider_w = px(78.0);
                 let pill_h = px(22.0);
-                let sub_w = pad_x * 2 + pill_w * 6 + slider_w + gap * 5 + sep_gap;
+                let ow_pill = px(22.0);
+                let ow_free_w = px(44.0);
+                let outline_sw_n = HIGHLIGHT_OUTLINE_PALETTE.len() as i32;
+                let outline_sw_w = outline_sw_n * sw_size + (outline_sw_n - 1) * px(3.0);
+                let outline_extra = if highlight_outline {
+                    sep_gap
+                        + outline_sw_w
+                        + sep_gap
+                        + (HIGHLIGHT_OUTLINE_WIDTHS.len() as i32) * ow_pill
+                        + (HIGHLIGHT_OUTLINE_WIDTHS.len() as i32) * gap
+                        + ow_free_w
+                } else {
+                    0
+                };
+                let sub_w = pad_x * 2 + pill_w * 6 + slider_w + gap * 5 + sep_gap + outline_extra;
                 let ideal_x = anchor_center_x - sub_w / 2;
                 let sub_x = ideal_x.clamp(margin, (mon_wi - sub_w - margin).max(margin));
                 let mut sx = sub_x + pad_x;
@@ -1290,6 +1359,58 @@ impl ToolbarLayout {
                     hit: ToolbarHit::HighlightOutline,
                 });
                 sx += pill_w;
+                if highlight_outline {
+                    sub_dividers_x.push((
+                        sx + sep_gap / 2,
+                        sub_y + px(8.0),
+                        sub_y + sub_h - px(8.0),
+                    ));
+                    sx += sep_gap;
+                    let sw_y = sub_y + (sub_h - sw_size) / 2;
+                    for i in 0..HIGHLIGHT_OUTLINE_PALETTE.len() {
+                        boxes.push(HitBox {
+                            rect: PhysicalRect {
+                                x: sx,
+                                y: sw_y,
+                                w: u32::try_from(sw_size).unwrap_or(1),
+                                h: u32::try_from(sw_size).unwrap_or(1),
+                            },
+                            hit: ToolbarHit::HighlightOutlineColor(i),
+                        });
+                        sx += sw_size;
+                        if i + 1 < HIGHLIGHT_OUTLINE_PALETTE.len() {
+                            sx += px(3.0);
+                        }
+                    }
+                    sub_dividers_x.push((
+                        sx + sep_gap / 2,
+                        sub_y + px(8.0),
+                        sub_y + sub_h - px(8.0),
+                    ));
+                    sx += sep_gap;
+                    for i in 0..HIGHLIGHT_OUTLINE_WIDTHS.len() {
+                        boxes.push(HitBox {
+                            rect: PhysicalRect {
+                                x: sx,
+                                y: sy,
+                                w: u32::try_from(ow_pill).unwrap_or(1),
+                                h: u32::try_from(pill_h).unwrap_or(1),
+                            },
+                            hit: ToolbarHit::HighlightOutlineWidth(i),
+                        });
+                        sx += ow_pill + gap;
+                    }
+                    boxes.push(HitBox {
+                        rect: PhysicalRect {
+                            x: sx,
+                            y: sy,
+                            w: u32::try_from(ow_free_w).unwrap_or(1),
+                            h: u32::try_from(pill_h).unwrap_or(1),
+                        },
+                        hit: ToolbarHit::HighlightOutlineFreeWidth,
+                    });
+                    sx += ow_free_w;
+                }
                 sub_dividers_x.push((sx + sep_gap / 2, sub_y + px(8.0), sub_y + sub_h - px(8.0)));
                 sx += sep_gap;
                 for i in 0..HIGHLIGHT_DIM_PRESETS.len() {
@@ -1783,6 +1904,8 @@ pub fn compute_element_variant_bar(
             corner_radius_px,
             dim_alpha,
             show_outline,
+            outline_color,
+            outline_width_px,
             ..
         } => {
             let is_rounded = *corner_radius_px >= 1.0;
@@ -1817,6 +1940,25 @@ pub fn compute_element_variant_bar(
                 width_pt: 26.0,
                 active: *show_outline,
             });
+            if *show_outline {
+                slots.push(Slot::Sep);
+                for (c_idx, &c) in HIGHLIGHT_OUTLINE_PALETTE.iter().enumerate() {
+                    slots.push(Slot::Btn {
+                        hit: ElementVariantHit::HighlightOutlineColor(c_idx),
+                        width_pt: 19.0,
+                        active: *outline_color == c,
+                    });
+                }
+                slots.push(Slot::Sep);
+                let width_pt = (*outline_width_px as f64) / s;
+                for (w_idx, &preset_w) in HIGHLIGHT_OUTLINE_WIDTHS.iter().enumerate() {
+                    slots.push(Slot::Btn {
+                        hit: ElementVariantHit::HighlightOutlineWidth(w_idx),
+                        width_pt: 21.0,
+                        active: (width_pt - f64::from(preset_w)).abs() <= 0.35,
+                    });
+                }
+            }
             slots.push(Slot::Sep);
             for (idx, &preset_alpha) in HIGHLIGHT_DIM_PRESETS.iter().enumerate() {
                 slots.push(Slot::Btn {
@@ -1880,7 +2022,24 @@ pub fn compute_element_variant_bar(
                 active: false,
             });
         }
-        DrawPrimitive::TextSticker { .. } | DrawPrimitive::MarkerStroke { .. } => return None,
+        DrawPrimitive::TextSticker { style, .. } => {
+            for st in TextStyle::ALL {
+                slots.push(Slot::Btn {
+                    hit: ElementVariantHit::TextStyle(st),
+                    width_pt: 26.0,
+                    active: *style == st,
+                });
+            }
+        }
+        DrawPrimitive::MarkerStroke { style, .. } => {
+            for st in MarkerStyle::ALL {
+                slots.push(Slot::Btn {
+                    hit: ElementVariantHit::MarkerStyle(st),
+                    width_pt: 26.0,
+                    active: *style == st,
+                });
+            }
+        }
     }
 
     if slots.is_empty() {

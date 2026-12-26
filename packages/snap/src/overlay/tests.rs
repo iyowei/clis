@@ -153,7 +153,14 @@ fn text_cursor_insert_delete_and_navigation_work_in_middle_with_cjk_and_multilin
     assert_eq!(cursor, "你好，中界".len());
 
     // 向下移动跨行, 再用 Option+Right 按词跳转
-    assert!(move_cursor_vertical(&text, &mut cursor, true, 24.0, false));
+    assert!(move_cursor_vertical(
+        &text,
+        &mut cursor,
+        true,
+        24.0,
+        false,
+        false
+    ));
     let line2_start = "你好，中界\n".len();
     assert!(cursor >= line2_start);
     cursor = line2_start;
@@ -184,9 +191,23 @@ fn text_cursor_insert_delete_and_navigation_work_in_middle_with_cjk_and_multilin
     assert_eq!(cursor, "你好，中界".len());
 
     // Cmd+Up / Cmd+Down 跳文首/文尾
-    assert!(move_cursor_vertical(&text, &mut cursor, false, 24.0, true));
+    assert!(move_cursor_vertical(
+        &text,
+        &mut cursor,
+        false,
+        24.0,
+        false,
+        true
+    ));
     assert_eq!(cursor, 0);
-    assert!(move_cursor_vertical(&text, &mut cursor, true, 24.0, true));
+    assert!(move_cursor_vertical(
+        &text,
+        &mut cursor,
+        true,
+        24.0,
+        false,
+        true
+    ));
     assert_eq!(cursor, text.len());
 }
 
@@ -265,11 +286,12 @@ fn clamp_text_pos_keeps_placeholder_and_typed_text_inside_selection_canvas() {
         "",
         "输入标注文字...",
         32.0,
+        TextStyle::Sticker,
         600.0,
         400.0,
         2.0,
     );
-    let (pw, ph) = measure_text_sticker("输入标注文字...", 32.0);
+    let (pw, ph) = measure_text_sticker_styled("输入标注文字...", 32.0, TextStyle::Sticker);
     assert!(
         clamped.x + pw < 600.0,
         "placeholder must not cross right border"
@@ -279,6 +301,29 @@ fn clamp_text_pos_keeps_placeholder_and_typed_text_inside_selection_canvas() {
         "placeholder must not cross bottom border"
     );
     assert!(clamped.x >= 12.0 && clamped.y >= 12.0);
+
+    let badge_clamped = clamp_text_pos_in_canvas(
+        CanvasLocalPt { x: 590.0, y: 390.0 },
+        "已通过验收",
+        0,
+        "",
+        "输入标注文字...",
+        32.0,
+        TextStyle::Badge,
+        600.0,
+        400.0,
+        2.0,
+    );
+    let (pad_x, pad_y) = text_badge_padding(32.0);
+    let (bw, bh) = measure_text_sticker_styled("已通过验收", 32.0, TextStyle::Badge);
+    assert!(
+        badge_clamped.x - pad_x >= 0.0 && badge_clamped.x + bw + pad_x <= 600.0,
+        "badge must stay horizontally inside canvas"
+    );
+    assert!(
+        badge_clamped.y - pad_y >= 0.0 && badge_clamped.y + bh + pad_y <= 400.0,
+        "badge must stay vertically inside canvas"
+    );
 }
 
 #[test]
@@ -295,6 +340,8 @@ fn cross_tool_hit_test_detects_emoji_and_other_elements_from_loupe_mode() {
                 corner_radius_px: 12.0,
                 dim_alpha: 150,
                 show_outline: false,
+                outline_color: [255, 255, 255, 255],
+                outline_width_px: 3.0,
             },
         },
         crate::scene::AnnotationItem {

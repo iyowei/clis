@@ -1,8 +1,8 @@
 use crate::coords::CanvasLocalPt;
 use crate::ocr::TextLineBox;
 use crate::plugin::{
-    ARROW_PALETTE, AnnotationOp, CanvasToolPlugin, DrawPrimitive, MARKER_WIDTHS, Modifiers,
-    ToolEvent, ToolGroup, ToolMeta, ToolOutput,
+    ARROW_PALETTE, AnnotationOp, CanvasToolPlugin, DrawPrimitive, MARKER_WIDTHS, MarkerStyle,
+    Modifiers, ToolEvent, ToolGroup, ToolMeta, ToolOutput,
 };
 use crate::scene::CanvasBounds;
 
@@ -29,6 +29,7 @@ pub struct MarkerPlugin {
     pub width_pt: f32,
     pub scale: f32,
     pub text_snap: bool,
+    pub style: MarkerStyle,
     text_lines: Vec<TextLineBox>,
     line_metrics: Vec<ResolvedLineMetric>,
     points: Vec<CanvasLocalPt>,
@@ -43,6 +44,7 @@ impl Default for MarkerPlugin {
             width_pt: MARKER_WIDTHS[1],
             scale: 1.0,
             text_snap: true,
+            style: MarkerStyle::Highlight,
             text_lines: Vec::new(),
             line_metrics: Vec::new(),
             points: Vec::new(),
@@ -546,6 +548,7 @@ impl MarkerPlugin {
             color: self.color,
             width_px: self.width_px(),
             snapped: false,
+            style: self.style,
         }
     }
 
@@ -558,6 +561,7 @@ impl MarkerPlugin {
             color: self.color,
             width_px: h,
             snapped: true,
+            style: self.style,
         }
     }
 

@@ -26,7 +26,7 @@ pub(super) fn compose_text_with_preedit(text: &str, cursor: usize, preedit: &str
     out
 }
 
-/// 将编辑中文字左上角坐标夹紧在选区画布内, 确保占位提示、光标与输入文本不越过虚线选区框线被裁切.
+/// 将编辑中文字左上角坐标夹紧在选区画布内, 确保占位提示、标签底板、光标与输入文本不越过虚线选区框线被裁切.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn clamp_text_pos_in_canvas(
     pos: CanvasLocalPt,
@@ -35,12 +35,20 @@ pub(super) fn clamp_text_pos_in_canvas(
     preedit: &str,
     placeholder: &str,
     font_px: f32,
+    style: TextStyle,
     canvas_w: f32,
     canvas_h: f32,
     scale: f32,
 ) -> CanvasLocalPt {
     let s = scale.max(1.0);
-    let (pad_x, pad_y) = text_edit_box_padding(font_px);
+    let (pad_x, pad_y) = match style {
+        TextStyle::Badge => {
+            let (bx, by) = text_badge_padding(font_px);
+            let (ex, ey) = text_edit_box_padding(font_px);
+            (bx.max(ex), by.max(ey))
+        }
+        TextStyle::Sticker => text_edit_box_padding(font_px),
+    };
     let margin_x = (pad_x + 4.0 * s).min(canvas_w * 0.25).max(0.0);
     let margin_y = (pad_y + 4.0 * s).min(canvas_h * 0.25).max(0.0);
     let combined = compose_text_with_preedit(text, cursor, preedit);
@@ -52,7 +60,7 @@ pub(super) fn clamp_text_pos_in_canvas(
     let (content_w, content_h) = if measure_str.is_empty() {
         (4.0 * s, (font_px * 1.24).max(16.0))
     } else {
-        let (w, h) = measure_text_sticker(measure_str, font_px);
+        let (w, h) = measure_text_sticker_styled(measure_str, font_px, style);
         (w + 8.0 * s, h)
     };
     let max_x = (canvas_w - content_w - margin_x).max(margin_x);
@@ -297,6 +305,7 @@ pub(super) fn move_cursor_vertical(
     cursor: &mut usize,
     down: bool,
     font_px: f32,
+    bold: bool,
     doc_edge: bool,
 ) -> bool {
     let cur = clamp_char_boundary(text, *cursor);
@@ -306,13 +315,13 @@ pub(super) fn move_cursor_vertical(
         let cur_line = text[..cur].matches('\n').count();
         let total_lines = text.matches('\n').count() + 1;
         let line_h = (font_px * 1.24).max(16.0);
-        let (cur_x, _) = text_cursor_visual_offset(text, cur, font_px);
+        let (cur_x, _) = text_cursor_visual_offset_styled(text, cur, font_px, bold);
         if !down {
             if cur_line == 0 {
                 0
             } else {
                 let target_y = ((cur_line - 1) as f32 + 0.5) * line_h;
-                hit_test_text_cursor(
+                hit_test_text_cursor_styled(
                     text,
                     CanvasLocalPt { x: 0.0, y: 0.0 },
                     font_px,
@@ -320,13 +329,14 @@ pub(super) fn move_cursor_vertical(
                         x: cur_x,
                         y: target_y,
                     },
+                    bold,
                 )
             }
         } else if cur_line + 1 >= total_lines {
             text.len()
         } else {
             let target_y = ((cur_line + 1) as f32 + 0.5) * line_h;
-            hit_test_text_cursor(
+            hit_test_text_cursor_styled(
                 text,
                 CanvasLocalPt { x: 0.0, y: 0.0 },
                 font_px,
@@ -334,6 +344,7 @@ pub(super) fn move_cursor_vertical(
                     x: cur_x,
                     y: target_y,
                 },
+                bold,
             )
         }
     };

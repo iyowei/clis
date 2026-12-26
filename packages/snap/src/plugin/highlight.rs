@@ -1,7 +1,8 @@
 use crate::coords::CanvasLocalPt;
 use crate::plugin::{
-    AnnotationOp, CanvasToolPlugin, DrawPrimitive, HIGHLIGHT_DIM_PRESETS, ToolEvent, ToolGroup,
-    ToolMeta, ToolOutput,
+    AnnotationOp, CanvasToolPlugin, DEFAULT_HIGHLIGHT_OUTLINE_PT, DrawPrimitive,
+    HIGHLIGHT_DIM_PRESETS, HIGHLIGHT_OUTLINE_PALETTE, MAX_HIGHLIGHT_OUTLINE_PT,
+    MIN_HIGHLIGHT_OUTLINE_PT, ToolEvent, ToolGroup, ToolMeta, ToolOutput,
 };
 
 pub const MIN_HIGHLIGHT_CORNER_RADIUS_PT: f32 = 0.0;
@@ -16,6 +17,8 @@ pub struct HighlightPlugin {
     pub last_nonzero_radius_pt: f32,
     pub dim_alpha: u8,
     pub show_outline: bool,
+    pub outline_color: [u8; 4],
+    pub outline_width_pt: f32,
     pub scale: f32,
     start: Option<CanvasLocalPt>,
 }
@@ -27,6 +30,8 @@ impl Default for HighlightPlugin {
             last_nonzero_radius_pt: DEFAULT_HIGHLIGHT_CORNER_RADIUS_PT,
             dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
             show_outline: false,
+            outline_color: HIGHLIGHT_OUTLINE_PALETTE[0],
+            outline_width_pt: DEFAULT_HIGHLIGHT_OUTLINE_PT,
             scale: 1.0,
             start: None,
         }
@@ -38,6 +43,17 @@ impl HighlightPlugin {
     pub const fn with_outline(mut self, show_outline: bool) -> Self {
         self.show_outline = show_outline;
         self
+    }
+
+    pub fn set_outline_width_pt(&mut self, width_pt: f32) {
+        self.outline_width_pt = width_pt.clamp(MIN_HIGHLIGHT_OUTLINE_PT, MAX_HIGHLIGHT_OUTLINE_PT);
+    }
+
+    #[must_use]
+    pub fn outline_width_px(&self) -> f32 {
+        let s = self.scale.max(1.0);
+        (self.outline_width_pt * s)
+            .clamp(MIN_HIGHLIGHT_OUTLINE_PT * s, MAX_HIGHLIGHT_OUTLINE_PT * s)
     }
 
     #[must_use]
@@ -97,6 +113,8 @@ impl HighlightPlugin {
             corner_radius_px: self.corner_radius_px(w, h),
             dim_alpha: self.dim_alpha,
             show_outline: self.show_outline,
+            outline_color: self.outline_color,
+            outline_width_px: self.outline_width_px(),
         })
     }
 }

@@ -72,6 +72,7 @@ impl OverlayApp {
         }
         self.config_mtime = disk_mtime;
         let cfg = load_config();
+        crate::telemetry::set_local_perf_enabled(cfg.record_perf_metrics);
         let next_locale = resolve_locale(self.source.lang_override);
         if next_locale != self.locale {
             self.locale = next_locale;
@@ -108,6 +109,7 @@ impl OverlayApp {
             new.width_pt = old.width_pt;
             new.scale = old.scale;
             new.text_snap = old.text_snap;
+            new.style = old.style;
             new.set_text_lines(old.text_lines().to_vec());
         }
         if let (Some(old), Some(new)) =
@@ -128,6 +130,7 @@ impl OverlayApp {
             new.color = old.color;
             new.font_pt = old.font_pt;
             new.scale = old.scale;
+            new.style = old.style;
         }
         if let (Some(old), Some(new)) =
             (self.plugins.sticker.as_ref(), next_plugins.sticker.as_mut())
@@ -157,6 +160,8 @@ impl OverlayApp {
             new.corner_radius_pt = old.corner_radius_pt;
             new.last_nonzero_radius_pt = old.last_nonzero_radius_pt;
             new.dim_alpha = old.dim_alpha;
+            new.outline_color = old.outline_color;
+            new.outline_width_pt = old.outline_width_pt;
             new.scale = old.scale;
             new.show_outline = next_session.highlight_outline;
         }
@@ -342,14 +347,16 @@ impl OverlayApp {
             false
         };
         let cached_ax = self.last_ax_cache.as_ref().and_then(|entry| {
+            let dx = (entry.pos_px.x - pos_px.x).abs();
+            let dy = (entry.pos_px.y - pos_px.y).abs();
             (entry.monitor_idx == monitor_idx
-                && (entry.ts.elapsed() < Duration::from_millis(16)
-                    || ((entry.pos_px.x - pos_px.x).abs() < 2
-                        && (entry.pos_px.y - pos_px.y).abs() < 2)))
+                && ((dx < 2 && dy < 2)
+                    || (entry.ts.elapsed() < Duration::from_millis(12) && dx < 6 && dy < 6)))
                 .then(|| (entry.win_id, entry.hit.clone(), entry.snap_wid))
         });
 
         let mut fresh_ax_cache: Option<AxSnapCacheEntry> = None;
+        let mut ax_sample: Option<(u64, bool)> = None;
         let Some((hover_btn, win_snap, snap_wid)) = self.surfaces.get(monitor_idx).map(|surf| {
             let hover_btn = compute_hover_settings_rect(
                 self.locale,
@@ -373,6 +380,7 @@ impl OverlayApp {
                             snap_wid = *cached_snap_wid;
                             return cached_res.clone();
                         }
+                        let ax_started = Instant::now();
                         let el_hit = pal::ui_element_at_logical_pt(win.pid, logical, win.rect)
                             .and_then(|(el_rect, role_opt)| {
                                 surf.meta
@@ -385,7 +393,10 @@ impl OverlayApp {
                                         (r, label)
                                     })
                             });
+                        let ax_us =
+                            u64::try_from(ax_started.elapsed().as_micros()).unwrap_or(u64::MAX);
                         let is_whole = el_hit.is_none();
+                        ax_sample = Some((ax_us, !is_whole));
                         let fallback = el_hit.or_else(|| {
                             surf.meta
                                 .logical_rect_to_local_px_clamped(win.rect)
@@ -415,6 +426,9 @@ impl OverlayApp {
         }) else {
             return;
         };
+        if let Some((ax_us, ax_hit)) = ax_sample {
+            self.ax_perf.record(ax_us, ax_hit);
+        }
         if let Some(next_ax) = fresh_ax_cache {
             self.last_ax_cache = Some(next_ax);
         }
@@ -445,6 +459,11 @@ impl OverlayApp {
         let selected_rect = self.selected_monitor_and_rect();
         let focus_mon = selected_rect.map_or(self.hovered_monitor, |(m, _)| m);
         let text_font_px_opt = self.plugins.text.as_ref().map(|p| p.font_px());
+        let text_bold = self
+            .plugins
+            .text
+            .as_ref()
+            .is_none_or(|p| p.style == TextStyle::Badge);
         let active_ts = self.active_text_session.as_ref();
         let shape_editing = self.shape_text_editing;
         let search_focused = self.emoji_picker.search_focused;
@@ -470,7 +489,8 @@ impl OverlayApp {
                     && let Some((_, rect)) = selected_rect
                 {
                     let font_px = text_font_px_opt.unwrap_or(24.0 * (s as f32));
-                    let (cx_off, cy_off) = text_cursor_visual_offset(&ts.text, ts.cursor, font_px);
+                    let (cx_off, cy_off) =
+                        text_cursor_visual_offset_styled(&ts.text, ts.cursor, font_px, text_bold);
                     let lx =
                         ((f64::from(rect.x) + f64::from(ts.pos.x + cx_off)) / s).clamp(4.0, max_lx);
                     let ly =
@@ -793,6 +813,11 @@ impl OverlayApp {
                 if monitor_idx == idx
         );
         if toolbar_mode_matches && let Some(sel) = selection {
+            let hl_outline_on = self
+                .plugins
+                .highlight
+                .as_ref()
+                .is_some_and(|h| h.show_outline);
             let key = (
                 sel,
                 self.active_tool,
@@ -803,6 +828,7 @@ impl OverlayApp {
                 self.emoji_picker.search_query.clone(),
                 self.emoji_picker.anchor_rect,
                 self.aspect_menu_open,
+                hl_outline_on,
             );
             if self.toolbar_keys[idx].as_ref() != Some(&key) {
                 self.toolbar_layouts[idx] = ToolbarLayout::compute_with_extras(
@@ -823,6 +849,7 @@ impl OverlayApp {
                     AspectBarParams {
                         menu_open: self.aspect_menu_open,
                     },
+                    hl_outline_on,
                 );
                 self.toolbar_keys[idx] = Some(key);
             }
@@ -975,6 +1002,11 @@ impl OverlayApp {
                 .text
                 .as_ref()
                 .map_or(TEXT_FONT_SIZES[1], |p| p.font_pt),
+            text_style: self
+                .plugins
+                .text
+                .as_ref()
+                .map_or(TextStyle::Badge, |p| p.style),
             active_text_edit,
             active_text_preedit,
             editing_text_item_id,
@@ -1031,6 +1063,13 @@ impl OverlayApp {
                 .highlight
                 .as_ref()
                 .is_some_and(|p| p.show_outline),
+            highlight_outline_color_idx: self.highlight_outline_color_idx,
+            highlight_outline_width_idx: self.highlight_outline_width_idx,
+            highlight_outline_width_pt: self
+                .plugins
+                .highlight
+                .as_ref()
+                .map_or(HIGHLIGHT_OUTLINE_WIDTHS[1], |p| p.outline_width_pt),
             highlight_dim_alpha: self
                 .plugins
                 .highlight
@@ -1063,6 +1102,11 @@ impl OverlayApp {
                 .shape_annotate
                 .as_ref()
                 .is_some_and(|p| p.filled),
+            marker_style: self
+                .plugins
+                .marker
+                .as_ref()
+                .map_or(MarkerStyle::Highlight, |p| p.style),
             marker_color_idx: self.marker_color_idx,
             marker_width_idx: self.marker_width_idx,
             marker_width_pt: self
@@ -1165,6 +1209,8 @@ impl OverlayApp {
             && !state.emoji_picker_open
             && !state.aspect_menu_open
             && state.history_indicator.is_none();
+        let prev_mode = surf.prev_mode_tag;
+        let prev_unbounded = surf.prev_unbounded_full;
         let dirty_rect = resolve_surface_dirty_rect(
             &mut surf.prev_mode_tag,
             &mut surf.prev_unbounded_full,
@@ -1175,13 +1221,34 @@ impl OverlayApp {
             mw,
             mh,
         );
+        // 悬停态 (十字准星/放大镜) 与大选区拖拽复用 `render_overlay_frame` 计算的精确多矩形脏区批次,
+        // 仅在模式切换或从无界弹窗返回时强制整帧刷新三缓冲纹理.
+        let use_dynamic_batch =
+            (is_hovering && prev_mode == cur_mode_tag) || (cur_supports_dirty && !prev_unbounded);
 
         let cache = &surf.cache;
         let scratch = &mut self.scratch;
-        let _ = surf
-            .display
-            .render_frame_dirty(mw, mh, dirty_rect, |buffer| {
+        let frame_started = Instant::now();
+        let rendered = if use_dynamic_batch {
+            surf.display.render_frame_with_dirty_fn(mw, mh, |buffer| {
                 render_overlay_frame(buffer, cache, &state, scratch);
-            });
+                scratch.last_dirty_batch()
+            })
+        } else {
+            surf.display
+                .render_frame_dirty(mw, mh, dirty_rect, |buffer| {
+                    render_overlay_frame(buffer, cache, &state, scratch);
+                })
+        };
+        if let Ok(timing) = rendered {
+            let elapsed_us = u64::try_from(frame_started.elapsed().as_micros()).unwrap_or(u64::MAX);
+            self.frame_perf.record(
+                elapsed_us,
+                timing.cpu_us,
+                timing.present_us,
+                timing.upload_bytes,
+                timing.incremental,
+            );
+        }
     }
 }

@@ -56,6 +56,18 @@ pub enum AnnotateShapeKind {
     Ellipse,
 }
 
+/// 文字标注视觉风格: 圆角底板标签 (默认) vs 模切白边贴纸.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextStyle {
+    #[default]
+    Badge,
+    Sticker,
+}
+
+impl TextStyle {
+    pub const ALL: [Self; 2] = [Self::Badge, Self::Sticker];
+}
+
 /// Skitch 经典徽章贴纸种类.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StickerKind {
@@ -75,6 +87,19 @@ impl StickerKind {
         Self::Cross,
         Self::Star,
     ];
+}
+
+/// 马克笔标注样式: 荧光涂色带 (默认) / 波浪下划线 / 手绘下划线.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MarkerStyle {
+    #[default]
+    Highlight,
+    Wave,
+    Underline,
+}
+
+impl MarkerStyle {
+    pub const ALL: [Self; 3] = [Self::Highlight, Self::Wave, Self::Underline];
 }
 
 /// 放大镜拖拽模式: 整体移动镜框 vs 保持镜框固定仅平移内部采样画面.
@@ -186,13 +211,15 @@ pub enum DrawPrimitive {
         text: String,
         color: [u8; 4],
         font_px: f32,
+        style: TextStyle,
     },
-    /// 荧光半透明马克笔自由路径、直线或智能文本行高亮条.
+    /// 荧光半透明马克笔高亮带、波浪下划线或手绘风格下划线.
     MarkerStroke {
         points: Vec<CanvasLocalPt>,
         color: [u8; 4],
         width_px: f32,
         snapped: bool,
+        style: MarkerStyle,
     },
     /// 自动递增或手动设定的圆形序号步骤贴纸 (`1`, `2`, `3`...).
     StepCounter {
@@ -241,6 +268,8 @@ pub enum DrawPrimitive {
         corner_radius_px: f32,
         dim_alpha: u8,
         show_outline: bool,
+        outline_color: [u8; 4],
+        outline_width_px: f32,
     },
 }
 
@@ -287,10 +316,27 @@ pub const ARROW_PALETTE: [[u8; 4]; 6] = [
     [255, 45, 85, 255],  // Skitch Rose-Red (#FF2D55)
     [255, 107, 0, 255],  // Skitch Vivid Orange (#FF6B00)
     [255, 204, 0, 255],  // Apple Gold Yellow (#FFCC00)
-    [48, 209, 88, 255],  // Apple Emerald Green (#30D158)
+    [72, 157, 110, 255], // Sage Emerald Green (#489D6E)
     [10, 132, 255, 255], // Apple Electric Blue (#0A84FF)
     [28, 28, 32, 255],   // Carbon Ink (#1C1C20)
 ];
+
+/// 局部聚光高亮描边色板 (首色为经典纯白, 后续与全局 6 色调色盘对齐).
+pub const HIGHLIGHT_OUTLINE_PALETTE: [[u8; 4]; 7] = [
+    [255, 255, 255, 255],
+    ARROW_PALETTE[0],
+    ARROW_PALETTE[1],
+    ARROW_PALETTE[2],
+    ARROW_PALETTE[3],
+    ARROW_PALETTE[4],
+    ARROW_PALETTE[5],
+];
+
+/// 局部聚光高亮描边粗细档位与安全上下界 (逻辑 pt: 下限不至于细不可见, 上限不过度臃肿).
+pub const HIGHLIGHT_OUTLINE_WIDTHS: [f32; 3] = [2.0, 3.0, 4.5];
+pub const MIN_HIGHLIGHT_OUTLINE_PT: f32 = 2.0;
+pub const MAX_HIGHLIGHT_OUTLINE_PT: f32 = 6.0;
+pub const DEFAULT_HIGHLIGHT_OUTLINE_PT: f32 = HIGHLIGHT_OUTLINE_WIDTHS[1];
 
 /// Emoji 图标大小档位 (逻辑点基准).
 pub const EMOJI_SIZES: [f32; 3] = [32.0, 44.0, 64.0];

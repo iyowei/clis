@@ -477,6 +477,156 @@ pub(super) fn draw_aspect_hit_item(
     }
 }
 
+pub(super) fn draw_marker_style_icon(
+    pm: &mut PixmapMut<'_>,
+    rect: PhysicalRect,
+    style: MarkerStyle,
+    fg: [u8; 4],
+    scale: f32,
+) {
+    let cx = rect.x as f32 + rect.w as f32 * 0.5;
+    let cy = rect.y as f32 + rect.h as f32 * 0.5;
+    match style {
+        MarkerStyle::Highlight => {
+            let bw = 13.6 * scale;
+            let bh = 6.2 * scale;
+            if let Some(bar) = rounded_rect_path(cx - bw * 0.5, cy - bh * 0.5, bw, bh, 2.0 * scale)
+            {
+                fill_solid_path(pm, &bar, [fg[0], fg[1], fg[2], 145]);
+            }
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - 5.2 * scale, cy + 4.4 * scale);
+            pb.line_to(cx + 5.2 * scale, cy + 4.4 * scale);
+            if let Some(p) = pb.finish() {
+                stroke_solid_path(pm, &p, fg, &sub_icon_stroke(scale));
+            }
+        }
+        MarkerStyle::Wave => {
+            let mut pb = PathBuilder::new();
+            let x0 = cx - 6.6 * scale;
+            let seg = 3.3 * scale;
+            let amp = 2.6 * scale;
+            pb.move_to(x0, cy + 1.0 * scale);
+            pb.quad_to(x0 + seg * 0.5, cy - amp * 1.1, x0 + seg, cy + 1.0 * scale);
+            pb.quad_to(
+                x0 + seg * 1.5,
+                cy + 1.0 * scale + amp * 1.25,
+                x0 + seg * 2.0,
+                cy + 1.0 * scale,
+            );
+            pb.quad_to(
+                x0 + seg * 2.5,
+                cy - amp * 1.1,
+                x0 + seg * 3.0,
+                cy + 1.0 * scale,
+            );
+            pb.quad_to(
+                x0 + seg * 3.5,
+                cy + 1.0 * scale + amp * 1.25,
+                x0 + seg * 4.0,
+                cy + 1.0 * scale,
+            );
+            if let Some(p) = pb.finish() {
+                stroke_solid_path(pm, &p, fg, &sub_icon_stroke(scale));
+            }
+        }
+        MarkerStyle::Underline => {
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - 6.2 * scale, cy + 1.8 * scale);
+            pb.cubic_to(
+                cx - 2.0 * scale,
+                cy - 0.6 * scale,
+                cx + 2.0 * scale,
+                cy + 3.0 * scale,
+                cx + 6.2 * scale,
+                cy + 1.0 * scale,
+            );
+            if let Some(p) = pb.finish() {
+                stroke_solid_path(pm, &p, fg, &sub_icon_stroke(scale));
+            }
+        }
+    }
+}
+
+pub(super) fn draw_text_style_icon(
+    pm: &mut PixmapMut<'_>,
+    rect: PhysicalRect,
+    style: TextStyle,
+    fg: [u8; 4],
+    scale: f32,
+) {
+    let cx = rect.x as f32 + rect.w as f32 * 0.5;
+    let cy = rect.y as f32 + rect.h as f32 * 0.5;
+    let build_t = |top_y: f32, bot_y: f32, half_w: f32| -> Option<tiny_skia::Path> {
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx - half_w, top_y);
+        pb.line_to(cx + half_w, top_y);
+        pb.move_to(cx, top_y);
+        pb.line_to(cx, bot_y);
+        pb.finish()
+    };
+    match style {
+        TextStyle::Badge => {
+            let bw = 14.0 * scale;
+            let bh = 10.0 * scale;
+            if let Some(pill) = rounded_rect_path(cx - bw * 0.5, cy - bh * 0.5, bw, bh, 3.0 * scale)
+            {
+                fill_solid_path(pm, &pill, fg);
+            }
+            if let Some(t) = build_t(cy - 2.0 * scale, cy + 2.6 * scale, 2.9 * scale) {
+                stroke_solid_path(
+                    pm,
+                    &t,
+                    [20, 24, 32, 235],
+                    &Stroke {
+                        width: (1.5 * scale).max(1.2),
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    },
+                );
+            }
+        }
+        TextStyle::Sticker => {
+            if let Some(t) = build_t(cy - 4.0 * scale, cy + 4.4 * scale, 4.4 * scale) {
+                stroke_solid_path(
+                    pm,
+                    &t,
+                    [fg[0], fg[1], fg[2], 125],
+                    &Stroke {
+                        width: (4.4 * scale).max(3.2),
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    },
+                );
+                stroke_solid_path(
+                    pm,
+                    &t,
+                    [18, 20, 28, 235],
+                    &Stroke {
+                        width: (2.8 * scale).max(2.1),
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    },
+                );
+                stroke_solid_path(
+                    pm,
+                    &t,
+                    fg,
+                    &Stroke {
+                        width: (1.4 * scale).max(1.15),
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    },
+                );
+            }
+        }
+    }
+}
+
 pub(super) fn draw_text_size_a_icon(
     pm: &mut PixmapMut<'_>,
     rect: PhysicalRect,

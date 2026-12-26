@@ -20,8 +20,9 @@ use crate::plugin::highlight::{MAX_HIGHLIGHT_CORNER_RADIUS_PT, MIN_HIGHLIGHT_COR
 use crate::plugin::mosaic::MosaicMode;
 use crate::plugin::{
     ARROW_PALETTE, ARROW_WIDTHS, AnnotateShapeKind, ArrowStyle, COUNTER_SIZES, DrawPrimitive,
-    EMOJI_SIZES, HIGHLIGHT_DIM_PRESETS, LOUPE_BORDER_WIDTHS, LOUPE_ZOOMS, LoupeDragMode,
-    MARKER_WIDTHS, MOSAIC_BLOCK_SIZES, StickerKind, TEXT_FONT_SIZES,
+    EMOJI_SIZES, HIGHLIGHT_DIM_PRESETS, HIGHLIGHT_OUTLINE_PALETTE, HIGHLIGHT_OUTLINE_WIDTHS,
+    LOUPE_BORDER_WIDTHS, LOUPE_ZOOMS, LoupeDragMode, MARKER_WIDTHS, MOSAIC_BLOCK_SIZES,
+    MarkerStyle, StickerKind, TEXT_FONT_SIZES, TextStyle,
 };
 use crate::render::emoji::render_emoji_sticker;
 #[cfg(target_os = "macos")]
@@ -33,7 +34,7 @@ use crate::render::parallel::{
 };
 use crate::render::sketch::{
     draw_callout_sticker, draw_marker_stroke, draw_sketch_arrow, draw_sketch_shape,
-    draw_step_counter, draw_text_sticker,
+    draw_step_counter, draw_text_sticker, text_badge_corner_radius,
 };
 use crate::scene::{AnnotationItem, CanvasBounds, SelectionShape, ShapeMask, build_shape_path};
 use crate::text::TextEngine;

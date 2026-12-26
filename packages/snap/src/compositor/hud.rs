@@ -694,6 +694,14 @@ pub(super) fn compute_tooltip_layout(
         ToolbarHit::ShapeBoxWidth(_) | ToolbarHit::ShapeBoxFreeWidth => {
             Cow::Borrowed(v4.shape_box_tip)
         }
+        ToolbarHit::MarkerStyleMode(st) => {
+            let lbl = match st {
+                MarkerStyle::Highlight => v6.marker_style_highlight,
+                MarkerStyle::Wave => v6.marker_style_wave,
+                MarkerStyle::Underline => v6.marker_style_underline,
+            };
+            Cow::Owned(format!("{lbl} · Tab"))
+        }
         ToolbarHit::MarkerWidth(_) | ToolbarHit::MarkerFreeWidth => Cow::Borrowed(v6.marker_tip),
         ToolbarHit::MarkerTextSnap => Cow::Borrowed(v6.marker_text_snap_tip),
         ToolbarHit::CounterDec | ToolbarHit::CounterInc | ToolbarHit::CounterValuePill => {
@@ -721,6 +729,13 @@ pub(super) fn compute_tooltip_layout(
         | ToolbarHit::AspectDropdownToggle => Cow::Borrowed(v6.aspect_tip),
         ToolbarHit::AspectSwap => Cow::Borrowed(v6.aspect_swap_tip),
         ToolbarHit::AspectPresetItem(p) => Cow::Borrowed(p.localized_label(state.locale)),
+        ToolbarHit::TextStyleMode(st) => {
+            let lbl = match st {
+                TextStyle::Badge => v4.text_style_badge,
+                TextStyle::Sticker => v4.text_style_sticker,
+            };
+            Cow::Owned(format!("{lbl} · Tab"))
+        }
         ToolbarHit::TextFontSize(_) | ToolbarHit::TextFreeSize => Cow::Borrowed(v4.text_tip),
         ToolbarHit::StickerCallout(_) => Cow::Borrowed(v4.sticker_tip),
         ToolbarHit::StickerPointerToggle => Cow::Borrowed(v4.sticker_pointer_tip),
@@ -790,6 +805,14 @@ pub(super) fn compute_tooltip_layout(
             state.highlight_corner_radius_pt.round() as i32
         )),
         ToolbarHit::HighlightOutline => Cow::Borrowed(v3.highlight_outline),
+        ToolbarHit::HighlightOutlineColor(_) => Cow::Borrowed(v6.highlight_outline_color_tip),
+        ToolbarHit::HighlightOutlineWidth(_) | ToolbarHit::HighlightOutlineFreeWidth => {
+            Cow::Owned(format!(
+                "{} ({}pt)",
+                v6.highlight_outline_width_tip,
+                format_compact_pt(state.highlight_outline_width_pt)
+            ))
+        }
         ToolbarHit::HighlightDimPreset(idx) => {
             let txt = match idx {
                 0 => v3.highlight_soft,
@@ -831,6 +854,10 @@ pub(super) fn compute_tooltip_layout(
             }),
             ElementVariantHit::StickerKind(_) => Cow::Borrowed(v4.sticker_tip),
             ElementVariantHit::StickerPointer => Cow::Borrowed(v4.sticker_pointer_tip),
+            ElementVariantHit::TextStyle(st) => Cow::Borrowed(match st {
+                TextStyle::Badge => v4.text_style_badge,
+                TextStyle::Sticker => v4.text_style_sticker,
+            }),
             ElementVariantHit::HighlightRounded(rounded) => Cow::Borrowed(if rounded {
                 v3.highlight_rounded
             } else {
@@ -842,6 +869,17 @@ pub(super) fn compute_tooltip_layout(
                 state.highlight_corner_radius_pt.round() as i32
             )),
             ElementVariantHit::HighlightOutline => Cow::Borrowed(v3.highlight_outline),
+            ElementVariantHit::HighlightOutlineColor(_) => {
+                Cow::Borrowed(v6.highlight_outline_color_tip)
+            }
+            ElementVariantHit::HighlightOutlineWidth(_) => {
+                Cow::Borrowed(v6.highlight_outline_width_tip)
+            }
+            ElementVariantHit::MarkerStyle(st) => Cow::Borrowed(match st {
+                MarkerStyle::Highlight => v6.marker_style_highlight,
+                MarkerStyle::Wave => v6.marker_style_wave,
+                MarkerStyle::Underline => v6.marker_style_underline,
+            }),
             ElementVariantHit::HighlightDim(idx) => Cow::Borrowed(match idx {
                 0 => v3.highlight_soft,
                 1 => v3.highlight_medium,

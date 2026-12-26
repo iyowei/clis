@@ -56,8 +56,8 @@ pub enum ToolOutput {
 
 宿主 2D 矢量与合成引擎 (`tiny-skia` + `render/sketch.rs` 锚点确定性手绘引擎 + `render/emoji.rs`) 负责抗锯齿绘制与导出 PNG 最终合成, 面向插件提供稳定收敛的原语集合:
 
-- 基础几何与贴纸标注: `Arrow` (含 `ArrowStyle::{Single, Double, Line}` 起终点、线宽、6 色贴纸调色盘与纯白模切描边/阴影)、`ShapeAnnotate` (`AnnotateShapeKind::{Rect, Ellipse}`, 支持 `filled: bool` 空心/实心贴纸切换)、`MarkerStroke` (荧光马克笔高亮轨迹与智能文字吸附圆角高亮带, 含 `snapped: bool` 与 `Shift` 正交直线锁定)、`StepCounter` (`1..999` 自动递增序号步骤气泡)、`TextSticker` (13 语种 IME 实时输入文字贴纸)、`CalloutSticker` (`StickerKind::{Exclamation, Question, Check, Cross, Star}` 徽章与 360° 指向标) 与 `EmojiSticker` (全量 9 大类 Unicode 彩色 Emoji 选择器, macOS 经 `AppleColorEmoji` 分桶光栅缓存);
-- 遮挡、聚焦与图像美化: `PixelateRect` / `PixelateStroke` (马赛克矩形框与自由涂抹轨迹 + `block_px` 块大小)、`SpotlightHighlight` (选区内原图亮度与外部可控压暗, `show_outline` 默认关闭)、`MagnifierLoupe` (独立 `center` 与采样锚点 `sample_center`, 支持 `zoom` 与 `border_px` 调节) 以及 `BackdropConfig` (导出阶段 3-pass 自身图像虚化、6 组 Apple 质感渐变与 3 组纯色背衬)。
+- 基础几何与贴纸标注: `Arrow` (含 `ArrowStyle::{Single, Double, Line}` 起终点、线宽、6 色贴纸调色盘与纯白模切描边/阴影)、`ShapeAnnotate` (`AnnotateShapeKind::{Rect, Ellipse}`, 支持 `filled: bool` 空心/实心贴纸切换)、`MarkerStroke` (支持 `MarkerStyle::{Highlight, Wave, Underline}` 荧光高亮带 / 波浪下划线 / 手绘下划线, 含 `snapped: bool` 与 `Shift` 正交直线锁定)、`StepCounter` (`1..999` 自动递增序号步骤气泡)、`TextSticker` (13 语种 IME 实时输入, 支持 `TextStyle::{Badge, Sticker}` 默认圆角实色标签底板 + 自动反色文字与柔暗投影, 可选白边贴纸描边)、`CalloutSticker` (`StickerKind::{Exclamation, Question, Check, Cross, Star}` 徽章与 360° 指向标) 与 `EmojiSticker` (全量 9 大类 Unicode 彩色 Emoji 选择器, macOS 经 `AppleColorEmoji` 分桶光栅缓存);
+- 遮挡、聚焦与图像美化: `PixelateRect` / `PixelateStroke` (马赛克矩形框与自由涂抹轨迹 + `block_px` 块大小)、`SpotlightHighlight` (选区内原图亮度与外部可控压暗, `show_outline` 默认关闭; 开启描边后支持 `HIGHLIGHT_OUTLINE_PALETTE` 描边色与 `2~6pt` 抗锯齿粗细控制)、`MagnifierLoupe` (独立 `center` 与采样锚点 `sample_center`, 支持 `zoom` 与 `border_px` 调节) 以及 `BackdropConfig` (导出阶段 3-pass 自身图像虚化、6 组 Apple 质感渐变与 3 组纯色背衬)。
 
 ### 2.3 18 项内置插件、预设零加载与激活规约
 
@@ -76,8 +76,9 @@ pub enum ToolOutput {
    - 次级属性条以纯矢量图标切换单箭头 (`Single`)、双向箭头 (`Double`) 与直线 (`Line`), `S / M / L` 几何圆点与 `Free` 滚轮无级调节粗细; 按 `Shift` 吸附 `45°`, 拖拽 `< 3px` 丢弃 (`Discard`).
 3. **`builtin.shape` (手绘贴纸矩形与椭圆框, 默认快捷键 `B`)**:
    - 支持 `AnnotateShapeKind::{Rect, Ellipse}` 纯图标切换、6 色白边贴纸描边与粗细档位, 纳入 `SceneHistory` 支持失焦选中、拖拽角/边手柄缩放与变换.
-4. **`builtin.text` (13 语种 IME 文字标注贴纸, 默认快捷键 `T`)**:
-   - 支持系统原生中文/日文/韩文/阿拉伯文等输入法 (`WindowEvent::Ime` 实时 Preedit + 候选框避让 + CoreText RTL 渲染) 与 `Cmd+V` 粘贴, 支持字号点选与手柄缩放.
+4. **`builtin.text` (13 语种 IME 文字标注, 默认快捷键 `T`)**:
+   - 支持 `TextStyle::{Badge, Sticker}` 双模式: 默认 `Badge` (炭黑圆角实色底板, 约高 30% 圆角、多层柔和扩散投影、无白边描边, 色板控制底板填充色并按亮度自动反白/反炭黑半粗文字); 可选 `Sticker` (模切纯白描边 + 柔暗抬升阴影 + 彩色字);
+   - 次级属性条、选中元素旁浮现的衍生形态条 (`ElementVariantHit::TextStyle`, 支持 `Cmd+Z` 撤销) 与非编辑态 `Tab` 键均可切换模式 (打字编辑态通过工具栏切换实时生效、不失焦), 同步支持 13 语种原生输入法 (`WindowEvent::Ime` 实时 Preedit + 候选框避让 + CoreText RTL 渲染)、`Cmd+V` 粘贴、字号点选与含底板内边距对齐的手柄缩放.
 5. **`builtin.sticker` (Skitch 徽章贴纸, 默认快捷键 `K`)**:
    - 专注 `StickerKind::{Exclamation, Question, Check, Cross, Star}` 五枚纯矢量贴纸徽章与 6 色调制, 独立于 Emoji 选择器.
 6. **`builtin.emoji` (全量 Unicode 彩色 Emoji 选择器, 默认快捷键 `E`)**:
@@ -85,7 +86,7 @@ pub enum ToolOutput {
 7. **`builtin.mosaic` (马赛克, 默认快捷键 `M`)**:
    - 次级条采用纯图标切换 `Rect` / `Brush` (`Tab`) 与 3 档几何方格大小图标及 `Free` 滚轮无级调节; 对冻结原图下采样确保导出不可逆.
 8. **`builtin.highlight` (聚光高亮, 默认快捷键 `H`)**:
-   - 在选区内局部框选聚光高亮区域 (`SpotlightHighlight`), 次级条全部采用纯图标切换圆角/直角/描边 (`highlight_outline` 默认 `false`) 与明暗对比度 (`HIGHLIGHT_DIM_PRESETS`).
+   - 在选区内局部框选聚光高亮区域 (`SpotlightHighlight`), 次级条全部采用纯图标切换圆角/直角/描边 (`highlight_outline` 默认 `false`) 与明暗对比度 (`HIGHLIGHT_DIM_PRESETS`); 开启描边后二级条与元素衍生条动态展开 `HIGHLIGHT_OUTLINE_PALETTE` (白 + 6 色含 `#489D6E`) 描边色板与 `2~6pt` (`[2.0, 3.0, 4.5]`) 有界抗锯齿粗细控制 (支持 `Alt` + 滚轮调节).
 9. **`builtin.loupe` (双锚点局部聚光放大镜, 默认快捷键 `Z`)**:
    - 次级条以纯图标切换 `LoupeDragMode::Lens` 与 `LoupeDragMode::Content` (保持镜框静止、仅平移内部 `sample_center` 观察 1px 细节边缘), 支持调节倍率 (`1.5x / 2.2x / 3.2x`)、边框粗细与 4 向手柄缩放半径.
 10. **`builtin.pin` (零常驻无闪圆角置顶贴图, 默认快捷键 `P`)**:

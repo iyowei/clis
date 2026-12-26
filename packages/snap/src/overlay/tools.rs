@@ -220,6 +220,7 @@ impl OverlayApp {
         let editing_id = self.active_text_session.as_ref().and_then(|ts| ts.item_id);
         let color = tp.color;
         let font_px = tp.font_px();
+        let style = tp.style;
         let mut edits = Vec::new();
         for item in self.history.items() {
             if editing_id == Some(item.id) {
@@ -233,6 +234,7 @@ impl OverlayApp {
                     text: text.clone(),
                     color,
                     font_px,
+                    style,
                 };
                 edits.push((item.id, item.primitive.clone(), after));
             }
@@ -244,19 +246,26 @@ impl OverlayApp {
         let Some(ts) = self.active_text_session.as_ref() else {
             return false;
         };
-        let font_px = self
+        let (font_px, style) = self
             .plugins
             .text
             .as_ref()
-            .map_or(24.0, crate::plugin::TextAnnotatePlugin::font_px);
-        let (pad_x, pad_y) = text_edit_box_padding(font_px);
+            .map_or((24.0, TextStyle::Badge), |p| (p.font_px(), p.style));
+        let (pad_x, pad_y) = match style {
+            TextStyle::Badge => {
+                let (bx, by) = text_badge_padding(font_px);
+                let (ex, ey) = text_edit_box_padding(font_px);
+                (bx.max(ex), by.max(ey))
+            }
+            TextStyle::Sticker => text_edit_box_padding(font_px),
+        };
         let combined = compose_text_with_preedit(&ts.text, ts.cursor, &ts.preedit);
         let (tw, th) = if combined.is_empty() {
             let ph = V4UiStrings::for_locale(self.locale).text_placeholder;
-            let (pw, ph_h) = measure_text_sticker(ph, font_px);
+            let (pw, ph_h) = measure_text_sticker_styled(ph, font_px, style);
             (pw.max(font_px * 3.0), ph_h)
         } else {
-            measure_text_sticker(&combined, font_px)
+            measure_text_sticker_styled(&combined, font_px, style)
         };
         local_pt.x >= ts.pos.x - pad_x - tol
             && local_pt.x <= ts.pos.x + tw + pad_x + tol
@@ -293,6 +302,7 @@ impl OverlayApp {
             text,
             color,
             font_px,
+            style,
         } = &item.primitive
         else {
             return false;
@@ -301,16 +311,18 @@ impl OverlayApp {
         let text = text.clone();
         let color = *color;
         let font_px = *font_px;
+        let style = *style;
         let Some(tp) = self.plugins.text.as_mut() else {
             return false;
         };
         tp.font_pt = (font_px / scale.max(1.0)).clamp(12.0, 72.0);
         tp.color = color;
+        tp.style = style;
         if let Some(c_idx) = ARROW_PALETTE.iter().position(|c| *c == color) {
             self.text_color_idx = c_idx;
         }
         let cursor = click_local.map_or(text.len(), |pt| {
-            hit_test_text_cursor(&text, tpos, font_px, pt)
+            hit_test_text_cursor_styled(&text, tpos, font_px, pt, style == TextStyle::Badge)
         });
         self.active_tool = Some(ActiveTool::Text);
         self.selected_ids = vec![item_id];
@@ -466,6 +478,14 @@ impl OverlayApp {
                     }
                 }
             }
+            ElementVariantHit::TextStyle(next_style) => {
+                if let Some(tp) = self.plugins.text.as_mut() {
+                    tp.style = next_style;
+                }
+                if let DrawPrimitive::TextSticker { style, .. } = &mut after {
+                    *style = next_style;
+                }
+            }
             ElementVariantHit::HighlightRounded(rounded) => {
                 if let Some(hl) = self.plugins.highlight.as_mut() {
                     hl.set_rounded(rounded);
@@ -518,6 +538,42 @@ impl OverlayApp {
                     if let Some(hl) = self.plugins.highlight.as_mut() {
                         hl.show_outline = *show_outline;
                     }
+                }
+            }
+            ElementVariantHit::HighlightOutlineColor(idx) => {
+                if let Some(&c) = HIGHLIGHT_OUTLINE_PALETTE.get(idx) {
+                    self.highlight_outline_color_idx = idx;
+                    if let Some(hl) = self.plugins.highlight.as_mut() {
+                        hl.outline_color = c;
+                    }
+                    if let DrawPrimitive::SpotlightHighlight { outline_color, .. } = &mut after {
+                        *outline_color = c;
+                    }
+                }
+            }
+            ElementVariantHit::HighlightOutlineWidth(idx) => {
+                if let Some(&w_pt) = HIGHLIGHT_OUTLINE_WIDTHS.get(idx) {
+                    self.highlight_outline_width_idx = Some(idx);
+                    if let Some(hl) = self.plugins.highlight.as_mut() {
+                        hl.set_outline_width_pt(w_pt);
+                    }
+                    if let DrawPrimitive::SpotlightHighlight {
+                        outline_width_px, ..
+                    } = &mut after
+                    {
+                        *outline_width_px = (w_pt * scale.max(1.0)).clamp(
+                            MIN_HIGHLIGHT_OUTLINE_PT * scale.max(1.0),
+                            MAX_HIGHLIGHT_OUTLINE_PT * scale.max(1.0),
+                        );
+                    }
+                }
+            }
+            ElementVariantHit::MarkerStyle(next_style) => {
+                if let Some(marker) = self.plugins.marker.as_mut() {
+                    marker.style = next_style;
+                }
+                if let DrawPrimitive::MarkerStroke { style, .. } = &mut after {
+                    *style = next_style;
                 }
             }
             ElementVariantHit::HighlightDim(idx) => {
@@ -679,6 +735,8 @@ impl OverlayApp {
                     corner_radius_px: highlight.corner_radius_px(w, h),
                     dim_alpha: highlight.dim_alpha,
                     show_outline: highlight.show_outline,
+                    outline_color: highlight.outline_color,
+                    outline_width_px: highlight.outline_width_px(),
                 };
                 edits.push((item.id, item.primitive.clone(), after));
             }
@@ -695,6 +753,7 @@ impl OverlayApp {
         }
         let color = marker.color;
         let next_width_px = marker.width_px();
+        let style = marker.style;
         let mut edits = Vec::new();
         for item in self.history.items() {
             if self.selected_ids.contains(&item.id)
@@ -714,6 +773,7 @@ impl OverlayApp {
                         width_px
                     },
                     snapped,
+                    style,
                 };
                 edits.push((item.id, item.primitive.clone(), after));
             }
@@ -859,7 +919,14 @@ impl OverlayApp {
             if generation.load(Ordering::Acquire) != token {
                 return;
             }
+            let ocr_started = Instant::now();
             let lines = detect_text_lines_from_argb_crop(&orig_argb, stride_px, key.1, locale);
+            crate::telemetry::track(crate::telemetry::TelemetryEvent::MarkerOcrCompleted {
+                lines: u64::try_from(lines.len()).unwrap_or(0),
+                tiled: key.1.w > 1800 || key.1.h > 1800,
+                duration_ms: u64::try_from(ocr_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                ok: true,
+            });
             if generation.load(Ordering::Acquire) != token {
                 return;
             }
@@ -1033,10 +1100,13 @@ impl OverlayApp {
             .surfaces
             .get(idx)
             .map_or(1.0, |s| s.meta.scale_factor as f32);
-        let font_px = self.plugins.text.as_ref().map_or(
-            24.0 * scale.max(1.0),
-            crate::plugin::TextAnnotatePlugin::font_px,
-        );
+        let (font_px, style) = self
+            .plugins
+            .text
+            .as_ref()
+            .map_or((24.0 * scale.max(1.0), TextStyle::Badge), |p| {
+                (p.font_px(), p.style)
+            });
         let placeholder = if include_placeholder {
             V4UiStrings::for_locale(self.locale).text_placeholder
         } else {
@@ -1050,6 +1120,7 @@ impl OverlayApp {
                 &ts.preedit,
                 placeholder,
                 font_px,
+                style,
                 rect.w as f32,
                 rect.h as f32,
                 scale,
@@ -1147,6 +1218,7 @@ impl OverlayApp {
         if !matches!(
             hit,
             ToolbarHit::ToolColor(_)
+                | ToolbarHit::TextStyleMode(_)
                 | ToolbarHit::TextFontSize(_)
                 | ToolbarHit::TextFreeSize
                 | ToolbarHit::PanelBackground
@@ -1275,6 +1347,12 @@ impl OverlayApp {
             ToolbarHit::ShapeBoxFreeWidth => {
                 self.shape_width_idx = None;
             }
+            ToolbarHit::MarkerStyleMode(st) => {
+                if let Some(marker) = self.plugins.marker.as_mut() {
+                    marker.style = st;
+                    self.restyle_selected_markers(false);
+                }
+            }
             ToolbarHit::MarkerWidth(idx) => {
                 if let Some(&w) = MARKER_WIDTHS.get(idx)
                     && let Some(marker) = self.plugins.marker.as_mut()
@@ -1319,6 +1397,17 @@ impl OverlayApp {
                     self.counter_size_idx = Some(idx);
                     counter.size_pt = sz;
                     self.restyle_selected_counters();
+                }
+            }
+            ToolbarHit::TextStyleMode(st) => {
+                if let Some(tp) = self.plugins.text.as_mut() {
+                    tp.style = st;
+                    self.restyle_selected_texts();
+                    self.keep_active_text_in_canvas(
+                        self.active_text_session
+                            .as_ref()
+                            .is_some_and(|ts| ts.text.is_empty()),
+                    );
                 }
             }
             ToolbarHit::TextFontSize(idx) => {
@@ -1511,6 +1600,27 @@ impl OverlayApp {
                     let _ = save_config(&cfg);
                     self.config_mtime = main_config_mtime();
                 }
+            }
+            ToolbarHit::HighlightOutlineColor(idx) => {
+                if let Some(&c) = HIGHLIGHT_OUTLINE_PALETTE.get(idx)
+                    && let Some(highlight) = self.plugins.highlight.as_mut()
+                {
+                    self.highlight_outline_color_idx = idx;
+                    highlight.outline_color = c;
+                    self.restyle_selected_highlights();
+                }
+            }
+            ToolbarHit::HighlightOutlineWidth(idx) => {
+                if let Some(&w_pt) = HIGHLIGHT_OUTLINE_WIDTHS.get(idx)
+                    && let Some(highlight) = self.plugins.highlight.as_mut()
+                {
+                    self.highlight_outline_width_idx = Some(idx);
+                    highlight.set_outline_width_pt(w_pt);
+                    self.restyle_selected_highlights();
+                }
+            }
+            ToolbarHit::HighlightOutlineFreeWidth => {
+                self.highlight_outline_width_idx = None;
             }
             ToolbarHit::HighlightDimPreset(idx) => {
                 if let Some(&alpha) = HIGHLIGHT_DIM_PRESETS.get(idx)

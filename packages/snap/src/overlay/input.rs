@@ -219,15 +219,15 @@ impl OverlayApp {
                     // 1. 正在编辑文字时: 点击该文字本体直接移动输入光标位置, 点击外部则确认提交
                     if self.active_text_session.is_some() {
                         if self.hit_test_active_text(local_pt, 8.0 * scale) {
-                            let font_px = self
-                                .plugins
-                                .text
-                                .as_ref()
-                                .map_or(24.0, crate::plugin::TextAnnotatePlugin::font_px);
+                            let (font_px, bold) =
+                                self.plugins.text.as_ref().map_or((24.0, true), |p| {
+                                    (p.font_px(), p.style == TextStyle::Badge)
+                                });
                             if let Some(ts) = self.active_text_session.as_mut() {
                                 ts.preedit.clear();
-                                ts.cursor =
-                                    hit_test_text_cursor(&ts.text, ts.pos, font_px, local_pt);
+                                ts.cursor = hit_test_text_cursor_styled(
+                                    &ts.text, ts.pos, font_px, local_pt, bold,
+                                );
                             }
                             return;
                         }
@@ -969,12 +969,19 @@ impl OverlayApp {
                         tp.font_pt = next_pt;
                         let new_px = tp.font_px();
                         if let Some(ts) = self.active_text_session.as_mut() {
+                            let style = tp.style;
                             let combined =
                                 compose_text_with_preedit(&ts.text, ts.cursor, &ts.preedit);
-                            let (ow, oh) = measure_text_sticker(&combined, old_px);
-                            let (nw, nh) = measure_text_sticker(&combined, new_px);
-                            ts.pos.x = (ts.pos.x + (ow - nw) * 0.5).clamp(0.0, (cw - nw).max(0.0));
-                            ts.pos.y = (ts.pos.y + (oh - nh) * 0.5).clamp(0.0, (ch - nh).max(0.0));
+                            let (ow, oh) = measure_text_sticker_styled(&combined, old_px, style);
+                            let (nw, nh) = measure_text_sticker_styled(&combined, new_px, style);
+                            let (pad_x, pad_y) = match style {
+                                TextStyle::Badge => text_badge_padding(new_px),
+                                TextStyle::Sticker => (0.0, 0.0),
+                            };
+                            ts.pos.x = (ts.pos.x + (ow - nw) * 0.5)
+                                .clamp(pad_x, (cw - nw - pad_x).max(pad_x));
+                            ts.pos.y = (ts.pos.y + (oh - nh) * 0.5)
+                                .clamp(pad_y, (ch - nh - pad_y).max(pad_y));
                         }
                         self.redraw_active_monitor(idx);
                     }
@@ -1152,10 +1159,28 @@ impl OverlayApp {
             Some(ActiveTool::Highlight) => {
                 let adjust_radius = self.modifiers.shift_key()
                     || self.hovered_toolbar == Some(ToolbarHit::HighlightRadiusSlider);
+                let adjust_outline_width = !adjust_radius
+                    && self
+                        .plugins
+                        .highlight
+                        .as_ref()
+                        .is_some_and(|h| h.show_outline)
+                    && (self.modifiers.alt_key()
+                        || matches!(
+                            self.hovered_toolbar,
+                            Some(
+                                ToolbarHit::HighlightOutlineWidth(_)
+                                    | ToolbarHit::HighlightOutlineFreeWidth
+                            )
+                        ));
                 if let Some(highlight) = self.plugins.highlight.as_mut() {
                     if adjust_radius {
                         let next_rad = highlight.corner_radius_pt + dy * 1.8;
                         highlight.set_corner_radius_pt(next_rad);
+                        self.restyle_selected_highlights();
+                    } else if adjust_outline_width {
+                        self.highlight_outline_width_idx = None;
+                        highlight.set_outline_width_pt(highlight.outline_width_pt + dy * 0.4);
                         self.restyle_selected_highlights();
                     } else {
                         let next = ((f32::from(highlight.dim_alpha)) + dy * 8.0)
@@ -1773,11 +1798,11 @@ impl ApplicationHandler for OverlayApp {
                     if self.has_active_preedit() {
                         return;
                     }
-                    let font_px = self
+                    let (font_px, bold) = self
                         .plugins
                         .text
                         .as_ref()
-                        .map_or(24.0, crate::plugin::TextAnnotatePlugin::font_px);
+                        .map_or((24.0, true), |p| (p.font_px(), p.style == TextStyle::Badge));
                     match key_ev.logical_key {
                         Key::Named(NamedKey::ArrowLeft) => {
                             if let Some(ts) = self.active_text_session.as_mut()
@@ -1802,6 +1827,7 @@ impl ApplicationHandler for OverlayApp {
                                     &mut ts.cursor,
                                     false,
                                     font_px,
+                                    bold,
                                     cmd,
                                 )
                             {
@@ -1816,6 +1842,7 @@ impl ApplicationHandler for OverlayApp {
                                     &mut ts.cursor,
                                     true,
                                     font_px,
+                                    bold,
                                     cmd,
                                 )
                             {
@@ -1831,6 +1858,7 @@ impl ApplicationHandler for OverlayApp {
                                         &mut ts.cursor,
                                         false,
                                         font_px,
+                                        bold,
                                         true,
                                     )
                                 } else {
@@ -1856,6 +1884,7 @@ impl ApplicationHandler for OverlayApp {
                                         &mut ts.cursor,
                                         true,
                                         font_px,
+                                        bold,
                                         true,
                                     )
                                 } else {
@@ -2198,6 +2227,32 @@ impl ApplicationHandler for OverlayApp {
                                 AnnotateShapeKind::Ellipse => AnnotateShapeKind::Rect,
                             };
                             self.restyle_selected_shapes();
+                            self.redraw_all();
+                        }
+                        return;
+                    }
+                    Key::Named(NamedKey::Tab) if self.active_tool == Some(ActiveTool::Marker) => {
+                        if let Some(marker) = self.plugins.marker.as_mut() {
+                            marker.style = match marker.style {
+                                MarkerStyle::Highlight => MarkerStyle::Wave,
+                                MarkerStyle::Wave => MarkerStyle::Underline,
+                                MarkerStyle::Underline => MarkerStyle::Highlight,
+                            };
+                            self.restyle_selected_markers(false);
+                            self.redraw_all();
+                        }
+                        return;
+                    }
+                    Key::Named(NamedKey::Tab)
+                        if self.active_tool == Some(ActiveTool::Text)
+                            && self.active_text_session.is_none() =>
+                    {
+                        if let Some(tp) = self.plugins.text.as_mut() {
+                            tp.style = match tp.style {
+                                TextStyle::Badge => TextStyle::Sticker,
+                                TextStyle::Sticker => TextStyle::Badge,
+                            };
+                            self.restyle_selected_texts();
                             self.redraw_all();
                         }
                         return;
@@ -2645,12 +2700,14 @@ impl OverlayApp {
             marker_width_idx: Some(1),
             counter_color_idx: 1,
             counter_size_idx: Some(1),
-            text_color_idx: 0,
+            text_color_idx: 5,
             text_size_idx: Some(1),
             sticker_color_idx: 0,
             emoji_size_idx: Some(1),
             emoji_picker: EmojiPickerState::default(),
             mosaic_block_idx: Some(1),
+            highlight_outline_color_idx: 0,
+            highlight_outline_width_idx: Some(1),
             loupe_zoom_idx: Some(1),
             loupe_border_idx: Some(1),
             aspect_preset: AspectRatioPreset::Freeform,
@@ -2689,6 +2746,8 @@ impl OverlayApp {
             marker_ocr_generation: Arc::new(AtomicU64::new(0)),
             scratch: OverlayScratch::default(),
             dirty_mask: MonitorDirtyMask::all(),
+            frame_perf: crate::perf::FramePerfAccumulator::new(),
+            ax_perf: crate::perf::AxPerfAccumulator::new(),
             session_started_at: Instant::now(),
             outcome: Ok(InteractiveOutcome::Cancelled),
             finished: false,

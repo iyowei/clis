@@ -50,6 +50,7 @@ pub struct OverlayRenderState<'a> {
     pub text_color_idx: usize,
     pub text_size_idx: Option<usize>,
     pub text_font_pt: f32,
+    pub text_style: TextStyle,
     pub active_text_edit: Option<(CanvasLocalPt, &'a str, [u8; 4], f32, usize)>,
     pub active_text_preedit: Option<&'a str>,
     /// 正在内联重编辑的既有 `TextSticker` ID (渲染时跳过底层的旧文字副本, 防止叠画导致退格不可见).
@@ -71,6 +72,9 @@ pub struct OverlayRenderState<'a> {
     pub highlight_rounded: bool,
     pub highlight_corner_radius_pt: f32,
     pub highlight_outline: bool,
+    pub highlight_outline_color_idx: usize,
+    pub highlight_outline_width_idx: Option<usize>,
+    pub highlight_outline_width_pt: f32,
     pub highlight_dim_alpha: u8,
     pub loupe_drag_mode: LoupeDragMode,
     pub loupe_zoom_idx: Option<usize>,
@@ -79,6 +83,7 @@ pub struct OverlayRenderState<'a> {
     pub loupe_border_idx: Option<usize>,
     pub loupe_border_pt: f32,
     pub shape_filled: bool,
+    pub marker_style: MarkerStyle,
     pub marker_color_idx: usize,
     pub marker_width_idx: Option<usize>,
     pub marker_width_pt: f32,
@@ -210,6 +215,7 @@ pub fn render_overlay_frame(
     });
 
     let mut did_incremental = false;
+    let mut restored_for_gpu = Vec::new();
     if let Some(st_idx) = prev_state_idx {
         let prev = &scratch.buf_states[st_idx];
         let mut restore_rects: Vec<PhysicalRect> =
@@ -244,7 +250,7 @@ pub fn render_overlay_frame(
             .map(|r| (r.w as u64).saturating_mul(r.h as u64))
             .sum();
         if total_px > 0 && dirty_px.saturating_mul(100) <= total_px.saturating_mul(65) {
-            for clip in restore_rects {
+            for &clip in &restore_rects {
                 blit_dimmed_with_reveal_subrect(
                     &mut buf[..len],
                     &cache.orig_argb[..len],
@@ -255,6 +261,7 @@ pub fn render_overlay_frame(
                     active_shape_mask,
                 );
             }
+            restored_for_gpu = restore_rects;
             did_incremental = true;
         }
     }
@@ -304,6 +311,8 @@ pub fn render_overlay_frame(
                             corner_radius_px,
                             dim_alpha,
                             show_outline,
+                            outline_color,
+                            outline_width_px,
                         } => Some(HighlightBox {
                             x,
                             y,
@@ -312,6 +321,8 @@ pub fn render_overlay_frame(
                             radius: corner_radius_px,
                             dim_alpha,
                             show_outline,
+                            outline_color,
+                            outline_width_px,
                         }),
                         _ => None,
                     })
@@ -451,20 +462,41 @@ pub fn render_overlay_frame(
                 let hy = local_sel.y as f32 + hb.min_y;
                 let hw = hb.width().max(4.0);
                 let hh = hb.height().max(4.0);
-                let r = (hh * 0.20).clamp(2.5, 10.0);
-                if let Some(path) = rounded_rect_path(hx, hy, hw, hh, r) {
-                    fill_solid_path(sel_pm, &path, [c[0], c[1], c[2], 30]);
+                match state.marker_style {
+                    MarkerStyle::Highlight => {
+                        let r = (hh * 0.20).clamp(2.5, 10.0);
+                        if let Some(path) = rounded_rect_path(hx, hy, hw, hh, r) {
+                            fill_solid_path(sel_pm, &path, [c[0], c[1], c[2], 30]);
+                        }
+                        stroke_rounded_rect(
+                            sel_pm,
+                            hx,
+                            hy,
+                            hw,
+                            hh,
+                            r,
+                            [c[0], c[1], c[2], 145],
+                            (1.25 * s).max(1.0),
+                        );
+                    }
+                    MarkerStyle::Wave | MarkerStyle::Underline => {
+                        let mid_y = hy + hh * 0.5;
+                        draw_marker_stroke(
+                            sel_pm,
+                            &[
+                                CanvasLocalPt { x: hx, y: mid_y },
+                                CanvasLocalPt {
+                                    x: hx + hw,
+                                    y: mid_y,
+                                },
+                            ],
+                            [c[0], c[1], c[2], 165],
+                            hh,
+                            true,
+                            state.marker_style,
+                        );
+                    }
                 }
-                stroke_rounded_rect(
-                    sel_pm,
-                    hx,
-                    hy,
-                    hw,
-                    hh,
-                    r,
-                    [c[0], c[1], c[2], 145],
-                    (1.25 * s).max(1.0),
-                );
             }
             for item in state.items {
                 if state.editing_text_item_id == Some(item.id) {
@@ -488,6 +520,7 @@ pub fn render_overlay_frame(
                     state.active_text_preedit,
                     tcol,
                     tfpx,
+                    state.text_style,
                     true,
                     Some(tcur),
                     Some(v4.text_placeholder),
@@ -1144,6 +1177,20 @@ pub fn render_overlay_frame(
     // 记录本帧持久缓冲状态与 8 点哨兵, 供下一帧 120Hz 增量局部刷新复用
     let next_sentinel = sample_buf_sentinel(&buf[..len], mon_w, mon_h);
     let recorded_rects = std::mem::take(&mut scratch.cur_overlay_rects);
+    let mut dirty_batch = crate::render::DirtyRectBatch::full();
+    if did_incremental {
+        let mut candidate = crate::render::DirtyRectBatch::empty();
+        candidate.extend_from_slice(&restored_for_gpu, mon_w, mon_h);
+        candidate.extend_from_slice(&recorded_rects, mon_w, mon_h);
+        let total_px = (mon_w as u64).saturating_mul(mon_h as u64);
+        if !candidate.full
+            && total_px > 0
+            && candidate.total_area().saturating_mul(100) <= total_px.saturating_mul(65)
+        {
+            dirty_batch = candidate;
+        }
+    }
+    scratch.last_dirty_batch = dirty_batch;
     if let Some(slot) = scratch
         .buf_states
         .iter_mut()

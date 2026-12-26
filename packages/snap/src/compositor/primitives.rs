@@ -119,6 +119,17 @@ pub(super) fn draw_selected_annotation_overlays(
                     let eff_r = corner_radius_px.min(w.min(h) * 0.5);
                     rounded_rect_path(sx + x, sy + y, w.max(6.0), h.max(6.0), eff_r)
                 }
+                DrawPrimitive::TextSticker {
+                    font_px,
+                    style: TextStyle::Badge,
+                    ..
+                } => {
+                    let b = item.primitive.bounds();
+                    let bw = b.width().max(6.0);
+                    let bh = b.height().max(6.0);
+                    let r = text_badge_corner_radius(font_px, bh);
+                    rounded_rect_path(sx + b.min_x, sy + b.min_y, bw, bh, r)
+                }
                 _ => {
                     let b = item.primitive.bounds();
                     let bw = b.width().max(6.0);
@@ -313,6 +324,7 @@ pub(super) fn draw_vector_primitive(
             text,
             color,
             font_px,
+            style,
         } => {
             draw_text_sticker(
                 pm,
@@ -324,6 +336,7 @@ pub(super) fn draw_vector_primitive(
                 None,
                 *color,
                 *font_px,
+                *style,
                 false,
                 None,
                 None,
@@ -368,9 +381,10 @@ pub(super) fn draw_vector_primitive(
             color,
             width_px,
             snapped,
+            style,
         } => {
             if ox == 0.0 && oy == 0.0 {
-                draw_marker_stroke(pm, points, *color, *width_px, *snapped);
+                draw_marker_stroke(pm, points, *color, *width_px, *snapped, *style);
             } else {
                 let shifted: Vec<CanvasLocalPt> = points
                     .iter()
@@ -379,7 +393,7 @@ pub(super) fn draw_vector_primitive(
                         y: oy + p.y,
                     })
                     .collect();
-                draw_marker_stroke(pm, &shifted, *color, *width_px, *snapped);
+                draw_marker_stroke(pm, &shifted, *color, *width_px, *snapped, *style);
             }
         }
         DrawPrimitive::StepCounter {

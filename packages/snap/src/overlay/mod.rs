@@ -55,14 +55,15 @@ use crate::plugin::pixel_snap::compute_tight_content_bounds;
 use crate::plugin::{
     ARROW_PALETTE, ARROW_WIDTHS, AnnotateShapeKind, ArrowStyle, COUNTER_SIZES, CanvasToolPlugin,
     DEFAULT_LOUPE_RADIUS_PT, DrawPrimitive, EMOJI_SIZES, ExportOptimizePlugin,
-    HIGHLIGHT_DIM_PRESETS, LOUPE_BORDER_WIDTHS, LOUPE_ZOOMS, LoadedPlugins, LoupeDragMode,
-    MARKER_WIDTHS, MOSAIC_BLOCK_SIZES, MOSAIC_BRUSH_RADII, Modifiers, StickerKind, TEXT_FONT_SIZES,
-    ToolEvent, ToolOutput,
+    HIGHLIGHT_DIM_PRESETS, HIGHLIGHT_OUTLINE_PALETTE, HIGHLIGHT_OUTLINE_WIDTHS,
+    LOUPE_BORDER_WIDTHS, LOUPE_ZOOMS, LoadedPlugins, LoupeDragMode, MARKER_WIDTHS,
+    MAX_HIGHLIGHT_OUTLINE_PT, MIN_HIGHLIGHT_OUTLINE_PT, MOSAIC_BLOCK_SIZES, MOSAIC_BRUSH_RADII,
+    MarkerStyle, Modifiers, StickerKind, TEXT_FONT_SIZES, TextStyle, ToolEvent, ToolOutput,
 };
 use crate::render::DisplaySurface;
 use crate::render::sketch::{
-    clamp_char_boundary, hit_test_text_cursor, measure_text_sticker, text_cursor_visual_offset,
-    text_edit_box_padding,
+    clamp_char_boundary, hit_test_text_cursor_styled, measure_text_sticker_styled,
+    text_badge_padding, text_cursor_visual_offset_styled, text_edit_box_padding,
 };
 use crate::scene::{CanvasBounds, SceneHistory, SelectionShape};
 use crate::text::TextEngine;
@@ -344,6 +345,7 @@ type ToolbarCacheKey = (
     String,
     Option<PhysicalRect>,
     bool,
+    bool,
 );
 
 struct AxSnapCacheEntry {
@@ -414,6 +416,8 @@ struct OverlayApp {
     emoji_size_idx: Option<usize>,
     emoji_picker: EmojiPickerState,
     mosaic_block_idx: Option<usize>,
+    highlight_outline_color_idx: usize,
+    highlight_outline_width_idx: Option<usize>,
     loupe_zoom_idx: Option<usize>,
     loupe_border_idx: Option<usize>,
     aspect_preset: AspectRatioPreset,
@@ -452,6 +456,8 @@ struct OverlayApp {
     marker_ocr_generation: Arc<AtomicU64>,
     scratch: OverlayScratch,
     dirty_mask: MonitorDirtyMask,
+    frame_perf: crate::perf::FramePerfAccumulator,
+    ax_perf: crate::perf::AxPerfAccumulator,
     session_started_at: Instant,
     outcome: Result<InteractiveOutcome, OverlayError>,
     finished: bool,
@@ -467,6 +473,8 @@ mod text_edit;
 mod tools;
 #[cfg(target_os = "macos")]
 mod warm_macos;
+#[cfg(target_os = "macos")]
+pub(crate) use warm_macos::trim_macos_idle_heap as trim_warm_idle_heap;
 
 use input::{clamp_to_canvas, cursor_for_handle};
 #[cfg(test)]
@@ -551,6 +559,7 @@ pub fn run_interactive_capture(
     };
 
     let launch_started_at = Instant::now();
+    let capture_started_at = Instant::now();
     let capture = pal::capture_all_displays_and_windows_with_preload(move || {
         TextEngine::preload_for_locale(locale);
     })
@@ -568,11 +577,20 @@ pub fn run_interactive_capture(
         };
         OverlayError { code, message }
     })?;
+    let capture_ms = u64::try_from(capture_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     crate::telemetry::track(crate::telemetry::TelemetryEvent::SessionOpened {
         launch_mode: "cold",
         wake_ms: u64::try_from(launch_started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+        ipc_ms: None,
+        capture_ms: Some(capture_ms),
+        freeze_ms: None,
+        prep_ms: None,
+        queue_wait_ms: None,
+        surface_ms: None,
+        redraw_ms: None,
         monitor_count: u64::try_from(capture.monitors.len()).unwrap_or(0),
+        footprint_kb: crate::perf::current_phys_footprint_kb(),
     });
 
     #[allow(unused_mut)]

@@ -166,6 +166,12 @@ pub(super) fn draw_toolbar(
                 };
                 draw_centered_text(pm, num_rect, &num, 10.0 * scale, theme.icon_fg, true);
             }
+            ToolbarHit::MarkerStyleMode(st) => {
+                if let Some(bg) = pill_state_color(state.marker_style == st, is_hovered, theme) {
+                    fill_rounded_rect(pm, rect, 6.0 * scale, bg);
+                }
+                draw_marker_style_icon(pm, rect, st, theme.icon_fg, scale);
+            }
             ToolbarHit::MarkerTextSnap => {
                 let bg = pill_state_color(state.marker_text_snap, is_hovered, theme)
                     .unwrap_or([255, 255, 255, 16]);
@@ -254,6 +260,12 @@ pub(super) fn draw_toolbar(
             | ToolbarHit::AspectDropdownToggle
             | ToolbarHit::AspectPresetItem(_) => {
                 draw_aspect_hit_item(pm, rect, item.hit, state, is_hovered, scale, theme);
+            }
+            ToolbarHit::TextStyleMode(st) => {
+                if let Some(bg) = pill_state_color(state.text_style == st, is_hovered, theme) {
+                    fill_rounded_rect(pm, rect, 6.0 * scale, bg);
+                }
+                draw_text_style_icon(pm, rect, st, theme.icon_fg, scale);
             }
             ToolbarHit::TextFontSize(idx) => {
                 if let Some(bg) =
@@ -517,6 +529,42 @@ pub(super) fn draw_toolbar(
                 }
                 draw_highlight_outline_icon(pm, rect, theme.icon_fg, scale);
             }
+            ToolbarHit::HighlightOutlineColor(idx) => {
+                if let Some(&c) = HIGHLIGHT_OUTLINE_PALETTE.get(idx) {
+                    draw_color_swatch(
+                        pm,
+                        rect,
+                        c,
+                        idx == state.highlight_outline_color_idx,
+                        is_hovered,
+                        scale,
+                    );
+                }
+            }
+            ToolbarHit::HighlightOutlineWidth(idx) => {
+                if let Some(bg) = pill_state_color(
+                    state.highlight_outline_width_idx == Some(idx),
+                    is_hovered,
+                    theme,
+                ) {
+                    fill_rounded_rect(pm, rect, 6.0 * scale, bg);
+                }
+                let cx = rect.x as f32 + rect.w as f32 * 0.5;
+                let cy = rect.y as f32 + rect.h as f32 * 0.5;
+                let dot_r = ((idx + 1) as f32 * 1.65 * scale).round().max(2.0);
+                draw_circle(pm, cx, cy, dot_r, theme.icon_fg);
+            }
+            ToolbarHit::HighlightOutlineFreeWidth => {
+                let bg = pill_state_color(
+                    state.highlight_outline_width_idx.is_none(),
+                    is_hovered,
+                    theme,
+                )
+                .unwrap_or([255, 255, 255, 16]);
+                fill_rounded_rect(pm, rect, 6.0 * scale, bg);
+                let num = format!("{}px", format_compact_pt(state.highlight_outline_width_pt));
+                draw_centered_text(pm, rect, &num, 9.6 * scale, theme.icon_fg, true);
+            }
             ToolbarHit::HighlightDimPreset(idx) => {
                 let target_alpha = HIGHLIGHT_DIM_PRESETS.get(idx).copied().unwrap_or(136);
                 let active = state.highlight_dim_alpha.abs_diff(target_alpha) <= 10;
@@ -597,6 +645,9 @@ pub(super) fn draw_element_variant_bar(
             ElementVariantHit::StickerPointer => {
                 draw_sticker_pointer_toggle_icon(pm, rect, theme.icon_fg, scale);
             }
+            ElementVariantHit::TextStyle(st) => {
+                draw_text_style_icon(pm, rect, st, theme.icon_fg, scale);
+            }
             ElementVariantHit::HighlightRounded(rounded) => {
                 draw_highlight_corner_icon(pm, rect, rounded, theme.icon_fg, scale);
             }
@@ -611,6 +662,33 @@ pub(super) fn draw_element_variant_bar(
             }
             ElementVariantHit::HighlightOutline => {
                 draw_highlight_outline_icon(pm, rect, theme.icon_fg, scale);
+            }
+            ElementVariantHit::HighlightOutlineColor(idx) => {
+                if let Some(&c) = HIGHLIGHT_OUTLINE_PALETTE.get(idx) {
+                    let sw_sz = ((rect.w.min(rect.h)) as f32 - 6.0 * scale).max(10.0) as u32;
+                    let sw_r = PhysicalRect {
+                        x: rect.x
+                            + (i32::try_from(rect.w).unwrap_or(0)
+                                - i32::try_from(sw_sz).unwrap_or(0))
+                                / 2,
+                        y: rect.y
+                            + (i32::try_from(rect.h).unwrap_or(0)
+                                - i32::try_from(sw_sz).unwrap_or(0))
+                                / 2,
+                        w: sw_sz,
+                        h: sw_sz,
+                    };
+                    draw_color_swatch(pm, sw_r, c, *active, is_hovered, scale);
+                }
+            }
+            ElementVariantHit::HighlightOutlineWidth(idx) => {
+                let cx = rect.x as f32 + rect.w as f32 * 0.5;
+                let cy = rect.y as f32 + rect.h as f32 * 0.5;
+                let dot_r = ((idx + 1) as f32 * 1.65 * scale).round().max(2.0);
+                draw_circle(pm, cx, cy, dot_r, theme.icon_fg);
+            }
+            ElementVariantHit::MarkerStyle(st) => {
+                draw_marker_style_icon(pm, rect, st, theme.icon_fg, scale);
             }
             ElementVariantHit::HighlightDim(idx) => {
                 draw_dim_level_icon(pm, rect, idx, theme.icon_fg, scale);

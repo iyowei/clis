@@ -186,6 +186,19 @@ pub fn blit_dimmed_with_reveal_parallel(
 fn dim_slice(dst: &mut [u32], src: &[u32], factor_256: u32) {
     let (dc, dr) = dst.as_chunks_mut::<4>();
     let (sc, sr) = src.as_chunks::<4>();
+    if factor_256 == 128 {
+        // 50% 暗幕特化: `(ch * 128) >> 8 == ch >> 1`, 与 `dim_pixel_argb(px, 128)` 逐比特等价且易于 NEON 向量化.
+        for (d4, s4) in dc.iter_mut().zip(sc.iter()) {
+            d4[0] = ((s4[0] >> 1) & 0x007f_7f7f) | 0xff00_0000;
+            d4[1] = ((s4[1] >> 1) & 0x007f_7f7f) | 0xff00_0000;
+            d4[2] = ((s4[2] >> 1) & 0x007f_7f7f) | 0xff00_0000;
+            d4[3] = ((s4[3] >> 1) & 0x007f_7f7f) | 0xff00_0000;
+        }
+        for (d, &s) in dr.iter_mut().zip(sr.iter()) {
+            *d = ((s >> 1) & 0x007f_7f7f) | 0xff00_0000;
+        }
+        return;
+    }
     for (d4, s4) in dc.iter_mut().zip(sc.iter()) {
         d4[0] = dim_pixel_argb(s4[0], factor_256);
         d4[1] = dim_pixel_argb(s4[1], factor_256);
@@ -241,9 +254,94 @@ pub struct HighlightBox {
     pub radius: f32,
     pub dim_alpha: u8,
     pub show_outline: bool,
+    pub outline_color: [u8; 4],
+    pub outline_width_px: f32,
 }
 
-/// 局部聚光高亮 (`SpotlightHighlight`): 当选区内存在 >= 1 个高亮框时, 多核并行将非高亮区压暗, 高亮框内部保持 100% 清晰原色 (可选 1px 微亮描边, 默认关闭).
+#[inline]
+fn blend_outline_rgb(base_r: u8, base_g: u8, base_b: u8, color: [u8; 4], cov: f32) -> (u8, u8, u8) {
+    let a = (f32::from(color[3]) / 255.0 * cov).clamp(0.0, 1.0);
+    let inv = 1.0 - a;
+    let nr = (f32::from(base_r) * inv + f32::from(color[0]) * a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let ng = (f32::from(base_g) * inv + f32::from(color[1]) * a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let nb = (f32::from(base_b) * inv + f32::from(color[2]) * a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    (nr, ng, nb)
+}
+
+#[inline]
+fn evaluate_highlight_pixel(
+    base_rgb: [u8; 3],
+    dim_factor: u32,
+    best_dist: f32,
+    best_outline: bool,
+    outline_color: [u8; 4],
+    outline_width_px: f32,
+) -> (u8, u8, u8) {
+    let [base_r, base_g, base_b] = base_rgb;
+    let dim_rgb = |r: u8, g: u8, b: u8, mul: u32| -> (u8, u8, u8) {
+        (
+            ((u32::from(r) * mul) >> 8) as u8,
+            ((u32::from(g) * mul) >> 8) as u8,
+            ((u32::from(b) * mul) >> 8) as u8,
+        )
+    };
+    if !best_outline {
+        if best_dist <= -0.75 {
+            return (base_r, base_g, base_b);
+        }
+        if best_dist < 0.75 {
+            let t = ((best_dist + 0.75) / 1.5).clamp(0.0, 1.0);
+            let mul = (256.0 - t * (256.0 - (dim_factor as f32))).round() as u32;
+            return dim_rgb(base_r, base_g, base_b, mul);
+        }
+        return dim_rgb(base_r, base_g, base_b, dim_factor);
+    }
+
+    let half_w = (outline_width_px.max(2.0)) * 0.5;
+    let shadow_end = half_w + 4.5;
+    let (bg_r, bg_g, bg_b) = if best_dist <= -0.75 {
+        (base_r, base_g, base_b)
+    } else if best_dist < 0.75 {
+        let t = ((best_dist + 0.75) / 1.5).clamp(0.0, 1.0);
+        let mul = (256.0 - t * (256.0 - (dim_factor as f32))).round() as u32;
+        dim_rgb(base_r, base_g, base_b, mul)
+    } else if best_dist < shadow_end {
+        let t = 1.0 - ((best_dist - half_w).max(0.0) / 4.5).clamp(0.0, 1.0);
+        let mul = ((dim_factor as f32) * (1.0 - t * t * 0.28)).round() as u32;
+        dim_rgb(base_r, base_g, base_b, mul)
+    } else {
+        dim_rgb(base_r, base_g, base_b, dim_factor)
+    };
+
+    let band_dist = best_dist.abs() - half_w;
+    if band_dist >= 0.5 {
+        return (bg_r, bg_g, bg_b);
+    }
+    let cov = if band_dist <= -0.5 {
+        1.0
+    } else {
+        (0.5 - band_dist).clamp(0.0, 1.0)
+    };
+    blend_outline_rgb(bg_r, bg_g, bg_b, outline_color, cov)
+}
+
+#[inline]
+fn highlight_search_pad(highlights: &[HighlightBox]) -> f32 {
+    let max_outline_w = highlights
+        .iter()
+        .filter(|h| h.show_outline)
+        .map(|h| h.outline_width_px.max(2.0))
+        .fold(0.0_f32, f32::max);
+    max_outline_w * 0.5 + 6.0
+}
+
+/// 局部聚光高亮 (`SpotlightHighlight`): 当选区内存在 >= 1 个高亮框时, 多核并行将非高亮区压暗, 高亮框内部保持 100% 清晰原色 (可选可控颜色/粗细抗锯齿描边).
 pub fn apply_spotlight_highlights_argb_parallel(
     buf: &mut [u32],
     mon_w: u32,
@@ -267,7 +365,7 @@ pub fn apply_spotlight_highlights_argb_parallel(
         return;
     }
 
-    let pad = 6.0_f32;
+    let pad = highlight_search_pad(highlights);
     let bbox = highlights_outer_bbox(highlights, pad);
     let (bx1, min_y, bx2, max_y) = match bbox {
         Some((x_min, y_min, x_max, y_max)) => (
@@ -316,6 +414,8 @@ pub fn apply_spotlight_highlights_argb_parallel(
                 let fx = rx as f32 + 0.5;
                 let mut best_dist = f32::MAX;
                 let mut best_outline = false;
+                let mut best_color = [255, 255, 255, 255];
+                let mut best_width = 3.0_f32;
                 for h in highlights {
                     if h.w < 2.0
                         || h.h < 2.0
@@ -330,36 +430,24 @@ pub fn apply_spotlight_highlights_argb_parallel(
                     if d < best_dist {
                         best_dist = d;
                         best_outline = h.show_outline;
+                        best_color = h.outline_color;
+                        best_width = h.outline_width_px;
                     }
                 }
-                if best_dist <= -0.75 {
-                    // 高亮区域内部: 保持 100% 原图亮度
-                    *px |= 0xFF00_0000;
-                } else if best_outline {
-                    if best_dist <= 0.4 {
-                        // 可选微弱 1px 提亮白边, 使高亮区域与压暗背景 crisp 分界
-                        let v = *px;
-                        let nr = ((((v >> 16) & 0xff) * 204 + 255 * 52) >> 8).min(255);
-                        let ng = ((((v >> 8) & 0xff) * 204 + 255 * 52) >> 8).min(255);
-                        let nb = (((v & 0xff) * 204 + 255 * 52) >> 8).min(255);
-                        *px = 0xFF00_0000 | (nr << 16) | (ng << 8) | nb;
-                    } else if best_dist < 4.5 {
-                        // 高亮框外柔和过渡阴影 + 压暗背景
-                        let shadowed = dim_pixel_argb(*px, dim_factor);
-                        let t = 1.0 - ((best_dist - 0.4) / 4.1).clamp(0.0, 1.0);
-                        let shadow_mul = (256.0 * (1.0 - t * t * 0.28)).round() as u32;
-                        *px = dim_pixel_argb(shadowed, shadow_mul);
-                    } else {
-                        *px = dim_pixel_argb(*px, dim_factor);
-                    }
-                } else if best_dist < 0.75 {
-                    // 默认无描边: 在边缘区间直接由 100% 亮度平滑过渡至暗幕, 零白边轮廓
-                    let t = ((best_dist + 0.75) / 1.5).clamp(0.0, 1.0);
-                    let factor = (256.0 - t * (256.0 - (dim_factor as f32))).round() as u32;
-                    *px = dim_pixel_argb(*px, factor);
-                } else {
-                    *px = dim_pixel_argb(*px, dim_factor);
-                }
+                let v = *px;
+                let (nr, ng, nb) = evaluate_highlight_pixel(
+                    [
+                        ((v >> 16) & 0xff) as u8,
+                        ((v >> 8) & 0xff) as u8,
+                        (v & 0xff) as u8,
+                    ],
+                    dim_factor,
+                    best_dist,
+                    best_outline,
+                    best_color,
+                    best_width,
+                );
+                *px = 0xFF00_0000 | (u32::from(nr) << 16) | (u32::from(ng) << 8) | u32::from(nb);
             }
         });
 }
@@ -382,6 +470,8 @@ pub fn apply_spotlight_highlights_rgba_parallel(
                 corner_radius_px,
                 dim_alpha,
                 show_outline,
+                outline_color,
+                outline_width_px,
             } => Some(HighlightBox {
                 x,
                 y,
@@ -390,6 +480,8 @@ pub fn apply_spotlight_highlights_rgba_parallel(
                 radius: corner_radius_px,
                 dim_alpha,
                 show_outline,
+                outline_color,
+                outline_width_px,
             }),
             _ => None,
         })
@@ -401,7 +493,7 @@ pub fn apply_spotlight_highlights_rgba_parallel(
     let max_dim = highlights.iter().map(|h| h.dim_alpha).max().unwrap_or(132);
     let dim_factor = u32::from(255_u8.saturating_sub(max_dim)).clamp(48, 220);
     let row_bytes = (out_w as usize) * 4;
-    let pad = 6.0_f32;
+    let pad = highlight_search_pad(&highlights);
     let ow_u = out_w as usize;
     let (bx1, min_y, bx2, max_y) = match highlights_outer_bbox(&highlights, pad) {
         Some((x_min, y_min, x_max, y_max)) => (
@@ -436,6 +528,8 @@ pub fn apply_spotlight_highlights_rgba_parallel(
                 let fx = rx as f32 + 0.5;
                 let mut best_dist = f32::MAX;
                 let mut best_outline = false;
+                let mut best_color = [255, 255, 255, 255];
+                let mut best_width = 3.0_f32;
                 for h in &highlights {
                     if h.w < 2.0
                         || h.h < 2.0
@@ -450,38 +544,21 @@ pub fn apply_spotlight_highlights_rgba_parallel(
                     if d < best_dist {
                         best_dist = d;
                         best_outline = h.show_outline;
+                        best_color = h.outline_color;
+                        best_width = h.outline_width_px;
                     }
                 }
-                if best_dist <= -0.75 {
-                    continue;
-                }
-                if best_outline {
-                    if best_dist <= 0.4 {
-                        px[0] = ((u32::from(px[0]) * 204 + 255 * 52) >> 8).min(255) as u8;
-                        px[1] = ((u32::from(px[1]) * 204 + 255 * 52) >> 8).min(255) as u8;
-                        px[2] = ((u32::from(px[2]) * 204 + 255 * 52) >> 8).min(255) as u8;
-                    } else {
-                        let shadow_mul = if best_dist < 4.5 {
-                            let t = 1.0 - ((best_dist - 0.4) / 4.1).clamp(0.0, 1.0);
-                            ((dim_factor as f32) * (1.0 - t * t * 0.28)).round() as u32
-                        } else {
-                            dim_factor
-                        };
-                        px[0] = ((u32::from(px[0]) * shadow_mul) >> 8) as u8;
-                        px[1] = ((u32::from(px[1]) * shadow_mul) >> 8) as u8;
-                        px[2] = ((u32::from(px[2]) * shadow_mul) >> 8) as u8;
-                    }
-                } else {
-                    let mul = if best_dist < 0.75 {
-                        let t = ((best_dist + 0.75) / 1.5).clamp(0.0, 1.0);
-                        (256.0 - t * (256.0 - (dim_factor as f32))).round() as u32
-                    } else {
-                        dim_factor
-                    };
-                    px[0] = ((u32::from(px[0]) * mul) >> 8) as u8;
-                    px[1] = ((u32::from(px[1]) * mul) >> 8) as u8;
-                    px[2] = ((u32::from(px[2]) * mul) >> 8) as u8;
-                }
+                let (nr, ng, nb) = evaluate_highlight_pixel(
+                    [px[0], px[1], px[2]],
+                    dim_factor,
+                    best_dist,
+                    best_outline,
+                    best_color,
+                    best_width,
+                );
+                px[0] = nr;
+                px[1] = ng;
+                px[2] = nb;
             }
         });
 }

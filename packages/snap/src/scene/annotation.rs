@@ -1,7 +1,7 @@
 use crate::compositor::HandleKind;
 use crate::coords::CanvasLocalPt;
-use crate::plugin::{AnnotateShapeKind, AnnotationOp, DrawPrimitive};
-use crate::render::sketch::measure_text_sticker;
+use crate::plugin::{AnnotateShapeKind, AnnotationOp, DrawPrimitive, TextStyle};
+use crate::render::sketch::{measure_text_sticker_styled, text_badge_padding, text_sticker_box};
 
 /// 画布局部浮点包围盒 (`CanvasLocalPt`), 用于选中框显示、框选多选命中与点击测试.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -90,14 +90,22 @@ impl DrawPrimitive {
                 }
             }
             Self::TextSticker {
-                pos, text, font_px, ..
+                pos,
+                text,
+                font_px,
+                style,
+                ..
             } => {
-                let (tw, th) = measure_text_sticker(text, *font_px);
+                let (bx, by, bw, bh) = text_sticker_box(*pos, text, *font_px, *style);
+                let pad = match style {
+                    TextStyle::Badge => 0.0,
+                    TextStyle::Sticker => 4.0,
+                };
                 CanvasBounds {
-                    min_x: pos.x - 4.0,
-                    min_y: pos.y - 4.0,
-                    max_x: pos.x + tw + 4.0,
-                    max_y: pos.y + th + 4.0,
+                    min_x: bx - pad,
+                    min_y: by - pad,
+                    max_x: bx + bw + pad,
+                    max_y: by + bh + pad,
                 }
             }
             Self::MarkerStroke {
@@ -306,13 +314,17 @@ impl DrawPrimitive {
                 }
             }
             Self::TextSticker {
-                pos, text, font_px, ..
+                pos,
+                text,
+                font_px,
+                style,
+                ..
             } => {
-                let (tw, th) = measure_text_sticker(text, *font_px);
-                pt.x >= pos.x - tol
-                    && pt.x <= pos.x + tw + tol
-                    && pt.y >= pos.y - tol
-                    && pt.y <= pos.y + th + tol
+                let (bx, by, bw, bh) = text_sticker_box(*pos, text, *font_px, *style);
+                pt.x >= bx - tol
+                    && pt.x <= bx + bw + tol
+                    && pt.y >= by - tol
+                    && pt.y <= by + bh + tol
             }
             Self::MarkerStroke {
                 points,
@@ -574,32 +586,24 @@ impl DrawPrimitive {
                 center, radius_px, ..
             } => corner_handles(center.x, center.y, *radius_px, *radius_px),
             Self::TextSticker {
-                pos, text, font_px, ..
+                pos,
+                text,
+                font_px,
+                style,
+                ..
             } => {
-                let (tw, th) = measure_text_sticker(text, *font_px);
+                let (bx, by, bw, bh) = text_sticker_box(*pos, text, *font_px, *style);
                 vec![
-                    (HandleKind::TopLeft, CanvasLocalPt { x: pos.x, y: pos.y }),
-                    (
-                        HandleKind::TopRight,
-                        CanvasLocalPt {
-                            x: pos.x + tw,
-                            y: pos.y,
-                        },
-                    ),
+                    (HandleKind::TopLeft, CanvasLocalPt { x: bx, y: by }),
+                    (HandleKind::TopRight, CanvasLocalPt { x: bx + bw, y: by }),
                     (
                         HandleKind::BottomRight,
                         CanvasLocalPt {
-                            x: pos.x + tw,
-                            y: pos.y + th,
+                            x: bx + bw,
+                            y: by + bh,
                         },
                     ),
-                    (
-                        HandleKind::BottomLeft,
-                        CanvasLocalPt {
-                            x: pos.x,
-                            y: pos.y + th,
-                        },
-                    ),
+                    (HandleKind::BottomLeft, CanvasLocalPt { x: bx, y: by + bh }),
                 ]
             }
             Self::Arrow { .. } | Self::PixelateStroke { .. } | Self::MarkerStroke { .. } => {
@@ -684,50 +688,66 @@ impl DrawPrimitive {
                 *radius_px = r.clamp(10.0, 72.0);
             }
             Self::TextSticker {
-                pos, text, font_px, ..
+                pos,
+                text,
+                font_px,
+                style,
+                ..
             } => {
-                let (orig_w, orig_h) = measure_text_sticker(text, *font_px);
-                let orig_w = orig_w.max(20.0);
-                let orig_h = orig_h.max(16.0);
+                let (bx, by, orig_bw, orig_bh) = text_sticker_box(*pos, text, *font_px, *style);
+                let orig_bw = orig_bw.max(20.0);
+                let orig_bh = orig_bh.max(16.0);
                 let desired_w = match handle {
                     HandleKind::TopRight | HandleKind::BottomRight | HandleKind::Right => {
-                        (tx - pos.x).max(16.0)
+                        (tx - bx).max(16.0)
                     }
                     HandleKind::TopLeft | HandleKind::BottomLeft | HandleKind::Left => {
-                        (pos.x + orig_w - tx).max(16.0)
+                        (bx + orig_bw - tx).max(16.0)
                     }
-                    _ => orig_w,
+                    _ => orig_bw,
                 };
                 let desired_h = match handle {
                     HandleKind::BottomLeft | HandleKind::BottomRight | HandleKind::Bottom => {
-                        (ty - pos.y).max(14.0)
+                        (ty - by).max(14.0)
                     }
                     HandleKind::TopLeft | HandleKind::TopRight | HandleKind::Top => {
-                        (pos.y + orig_h - ty).max(14.0)
+                        (by + orig_bh - ty).max(14.0)
                     }
-                    _ => orig_h,
+                    _ => orig_bh,
                 };
-                let sx = (desired_w / orig_w).clamp(0.35, 3.0);
-                let sy = (desired_h / orig_h).clamp(0.35, 3.0);
+                let sx = (desired_w / orig_bw).clamp(0.35, 3.0);
+                let sy = (desired_h / orig_bh).clamp(0.35, 3.0);
                 let ratio = if (sx - 1.0).abs() > (sy - 1.0).abs() {
                     sx
                 } else {
                     sy
                 };
                 let next_font = (*font_px * ratio).clamp(12.0, 160.0);
-                let (new_w, new_h) = measure_text_sticker(text, next_font);
-                if matches!(
+                let (new_tw, new_th) = measure_text_sticker_styled(text, next_font, *style);
+                let (new_pad_x, new_pad_y) = match style {
+                    TextStyle::Badge => text_badge_padding(next_font),
+                    TextStyle::Sticker => (0.0, 0.0),
+                };
+                let new_bw = new_tw + new_pad_x * 2.0;
+                let new_bh = new_th + new_pad_y * 2.0;
+                let next_bx = if matches!(
                     handle,
                     HandleKind::TopLeft | HandleKind::BottomLeft | HandleKind::Left
                 ) {
-                    pos.x += orig_w - new_w;
-                }
-                if matches!(
+                    bx + orig_bw - new_bw
+                } else {
+                    bx
+                };
+                let next_by = if matches!(
                     handle,
                     HandleKind::TopLeft | HandleKind::TopRight | HandleKind::Top
                 ) {
-                    pos.y += orig_h - new_h;
-                }
+                    by + orig_bh - new_bh
+                } else {
+                    by
+                };
+                pos.x = next_bx + new_pad_x;
+                pos.y = next_by + new_pad_y;
                 *font_px = next_font;
             }
             Self::Arrow { .. } | Self::PixelateStroke { .. } | Self::MarkerStroke { .. } => {}
@@ -798,13 +818,23 @@ impl DrawPrimitive {
                 *h = nh;
             }
             Self::TextSticker {
-                pos, text, font_px, ..
+                pos,
+                text,
+                font_px,
+                style,
+                ..
             } => {
-                let (old_w, old_h) = measure_text_sticker(text, *font_px);
+                let (old_w, old_h) = measure_text_sticker_styled(text, *font_px, *style);
                 let next_font = (*font_px * f).clamp(12.0, 160.0);
-                let (new_w, new_h) = measure_text_sticker(text, next_font);
-                pos.x = (pos.x + (old_w - new_w) * 0.5).clamp(0.0, (cw - new_w).max(0.0));
-                pos.y = (pos.y + (old_h - new_h) * 0.5).clamp(0.0, (ch - new_h).max(0.0));
+                let (new_w, new_h) = measure_text_sticker_styled(text, next_font, *style);
+                let (pad_x, pad_y) = match style {
+                    TextStyle::Badge => text_badge_padding(next_font),
+                    TextStyle::Sticker => (0.0, 0.0),
+                };
+                pos.x =
+                    (pos.x + (old_w - new_w) * 0.5).clamp(pad_x, (cw - new_w - pad_x).max(pad_x));
+                pos.y =
+                    (pos.y + (old_h - new_h) * 0.5).clamp(pad_y, (ch - new_h - pad_y).max(pad_y));
                 *font_px = next_font;
             }
             Self::MarkerStroke {
@@ -1188,6 +1218,8 @@ mod tests {
                 corner_radius_px: 8.0,
                 dim_alpha: 136,
                 show_outline: false,
+                outline_color: [255, 255, 255, 255],
+                outline_width_px: 3.0,
             }],
         })[0];
 
@@ -1262,6 +1294,7 @@ mod tests {
             text: "Hello Snap".to_string(),
             color: [28, 28, 32, 255],
             font_px: 24.0,
+            style: TextStyle::Sticker,
         };
         let tb = text.bounds();
         assert!(tb.width() > 40.0 && tb.height() >= 24.0);
@@ -1341,8 +1374,9 @@ mod tests {
             text: "Snap Text".to_string(),
             color: [255, 45, 85, 255],
             font_px: 24.0,
+            style: TextStyle::Sticker,
         };
-        let (tw, _) = measure_text_sticker("Snap Text", 24.0);
+        let (tw, _) = measure_text_sticker_styled("Snap Text", 24.0, TextStyle::Sticker);
         text.resize_by_handle(
             HandleKind::TopRight,
             CanvasLocalPt {
@@ -1376,6 +1410,49 @@ mod tests {
     }
 
     #[test]
+    fn text_badge_bounds_hit_test_and_resize_include_padding() {
+        let pos = CanvasLocalPt { x: 100.0, y: 100.0 };
+        let font_px = 28.0;
+        let mut badge = DrawPrimitive::TextSticker {
+            pos,
+            text: "已通过验收".to_string(),
+            color: [28, 28, 32, 255],
+            font_px,
+            style: TextStyle::Badge,
+        };
+        let (pad_x, pad_y) = text_badge_padding(font_px);
+        let b = badge.bounds();
+        assert!((b.min_x - (pos.x - pad_x)).abs() < 0.01);
+        assert!((b.min_y - (pos.y - pad_y)).abs() < 0.01);
+        // 底板内边距区域必须可点击命中
+        assert!(badge.hit_test(
+            CanvasLocalPt {
+                x: b.min_x + 2.0,
+                y: b.min_y + 2.0,
+            },
+            0.0,
+        ));
+        // 拖拽右下角放大后, 左上角锚点保持稳定
+        badge.resize_by_handle(
+            HandleKind::BottomRight,
+            CanvasLocalPt {
+                x: b.max_x + 80.0,
+                y: b.max_y + 24.0,
+            },
+            800.0,
+            600.0,
+        );
+        let resized = badge.bounds();
+        assert!(
+            (resized.min_x - b.min_x).abs() < 0.5 && (resized.min_y - b.min_y).abs() < 0.5,
+            "resizing badge bottom-right must pin top-left ({:?} -> {:?})",
+            b,
+            resized
+        );
+        assert!(resized.width() > b.width());
+    }
+
+    #[test]
     fn marker_and_step_counter_primitives_work() {
         let mut marker = DrawPrimitive::MarkerStroke {
             points: vec![
@@ -1385,6 +1462,7 @@ mod tests {
             color: [255, 45, 85, 255],
             width_px: 18.0,
             snapped: false,
+            style: crate::plugin::MarkerStyle::Highlight,
         };
         assert!(marker.hit_test(CanvasLocalPt { x: 50.0, y: 24.0 }, 2.0));
         assert!(!marker.hit_test(CanvasLocalPt { x: 50.0, y: 70.0 }, 2.0));
@@ -1400,6 +1478,7 @@ mod tests {
             color: [255, 45, 85, 255],
             width_px: 26.0,
             snapped: true,
+            style: crate::plugin::MarkerStyle::Highlight,
         };
         let sb = snapped.bounds();
         assert!((sb.min_x - 98.0).abs() < 0.01 && (sb.max_x - 222.0).abs() < 0.01);
@@ -1459,6 +1538,7 @@ mod tests {
                 text: "测试文字".to_string(),
                 color: [255, 59, 48, 255],
                 font_px: 28.0,
+                style: TextStyle::Badge,
             },
             DrawPrimitive::MarkerStroke {
                 points: vec![
@@ -1468,6 +1548,7 @@ mod tests {
                 color: [255, 214, 10, 200],
                 width_px: 18.0,
                 snapped: true,
+                style: crate::plugin::MarkerStyle::Highlight,
             },
             DrawPrimitive::StepCounter {
                 center: CanvasLocalPt { x: 140.0, y: 140.0 },
@@ -1510,6 +1591,8 @@ mod tests {
                 corner_radius_px: 8.0,
                 dim_alpha: 130,
                 show_outline: true,
+                outline_color: [255, 255, 255, 255],
+                outline_width_px: 3.0,
             },
             DrawPrimitive::MagnifierLoupe {
                 center: CanvasLocalPt { x: 200.0, y: 200.0 },
