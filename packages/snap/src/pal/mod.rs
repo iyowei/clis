@@ -229,6 +229,64 @@ pub fn capture_all_displays_and_windows_with_preload<F: FnOnce() + Send + 'stati
     capture_all_displays_and_windows_inner(Some(Box::new(preload)))
 }
 
+/// 直接在当前进程内抓取全显示器 RGBA 与可见窗口栈 (`exclude_self = true` 供 `snap _warm` IPC 代理复用预热过滤缓存).
+#[cfg(target_os = "macos")]
+pub(crate) fn capture_all_displays_and_windows_local_macos(
+    exclude_self: bool,
+) -> Result<CaptureResult, CaptureError> {
+    let cap_res = if exclude_self {
+        macos::capture_macos_cg_displays_excluding_self()
+    } else {
+        macos::capture_macos_cg_displays()
+    };
+    let captured = cap_res.map_err(|msg| {
+        let kind = if !has_screen_recording_permission() {
+            let _ = request_screen_recording_permission();
+            CaptureErrorKind::PermissionDenied
+        } else {
+            CaptureErrorKind::CaptureFailed
+        };
+        CaptureError { kind, message: msg }
+    })?;
+
+    let primary_height_logical = captured
+        .iter()
+        .find(|c| c.meta.is_primary)
+        .or_else(|| captured.first())
+        .map_or(1.0, |c| c.meta.height_logical.max(1.0));
+
+    let (converted, windows): (Vec<Result<MonitorSnapshot, CaptureError>>, Vec<WindowInfo>) =
+        std::thread::scope(|scope| {
+            let win_handle = scope.spawn(collect_visible_windows);
+            let mons = captured
+                .into_iter()
+                .map(|cap| {
+                    let rgba = cap.to_rgba_u8().map_err(|e| CaptureError {
+                        kind: CaptureErrorKind::CaptureFailed,
+                        message: e,
+                    })?;
+                    Ok(MonitorSnapshot {
+                        meta: cap.meta.clone(),
+                        rgba,
+                    })
+                })
+                .collect();
+            let wins = win_handle.join().unwrap_or_default();
+            (mons, wins)
+        });
+
+    let mut monitors = Vec::with_capacity(converted.len());
+    for item in converted {
+        monitors.push(item?);
+    }
+
+    Ok(CaptureResult {
+        monitors,
+        windows,
+        primary_height_logical,
+    })
+}
+
 fn capture_all_displays_and_windows_inner(
     preload: Option<Box<dyn FnOnce() + Send>>,
 ) -> Result<CaptureResult, CaptureError> {
@@ -241,52 +299,15 @@ fn capture_all_displays_and_windows_inner(
                 .spawn(preload_fn);
         }
 
-        let captured = macos::capture_macos_cg_displays().map_err(|msg| {
-            let kind = if !has_screen_recording_permission() {
-                let _ = request_screen_recording_permission();
-                CaptureErrorKind::PermissionDenied
-            } else {
-                CaptureErrorKind::CaptureFailed
-            };
-            CaptureError { kind, message: msg }
-        })?;
-
-        let primary_height_logical = captured
-            .iter()
-            .find(|c| c.meta.is_primary)
-            .or_else(|| captured.first())
-            .map_or(1.0, |c| c.meta.height_logical.max(1.0));
-
-        let (converted, windows): (Vec<Result<MonitorSnapshot, CaptureError>>, Vec<WindowInfo>) =
-            std::thread::scope(|scope| {
-                let win_handle = scope.spawn(collect_visible_windows);
-                let mons = captured
-                    .into_iter()
-                    .map(|cap| {
-                        let rgba = cap.to_rgba_u8().map_err(|e| CaptureError {
-                            kind: CaptureErrorKind::CaptureFailed,
-                            message: e,
-                        })?;
-                        Ok(MonitorSnapshot {
-                            meta: cap.meta.clone(),
-                            rgba,
-                        })
-                    })
-                    .collect();
-                let wins = win_handle.join().unwrap_or_default();
-                (mons, wins)
-            });
-
-        let mut monitors = Vec::with_capacity(converted.len());
-        for item in converted {
-            monitors.push(item?);
+        // 若同路径 `snap _warm` 正在运行, 优先经 `warm.sock` 代理抓屏:
+        // 既规避 macOS 27 `replayd` 同 inode 多进程 `SCScreenshotManager` 死锁/超时, 又直接复用预热过滤缓存.
+        match crate::warm::try_capture_displays_via_warm() {
+            crate::warm::WarmDisplaysProxyResult::Captured(res) => return Ok(res),
+            crate::warm::WarmDisplaysProxyResult::Failed(err) => return Err(err),
+            crate::warm::WarmDisplaysProxyResult::FallbackLocal => {}
         }
 
-        Ok(CaptureResult {
-            monitors,
-            windows,
-            primary_height_logical,
-        })
+        capture_all_displays_and_windows_local_macos(false)
     }
 
     #[cfg(not(target_os = "macos"))]

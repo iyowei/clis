@@ -35,7 +35,7 @@ use crate::pal;
 use crate::pin::{PIN_READY_TOKEN, write_pin_raw_rgba_v2};
 use crate::plugin::ExportOptimizePlugin;
 use crate::plugin::optimize::{LosslessLevel, OptimizePlugin};
-use crate::scroll::{ScrollStepOutcome, ScrollStitcher};
+use crate::scroll::{ScrollAxis, ScrollDirection, ScrollStepOutcome, ScrollStitcher};
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -60,17 +60,244 @@ const HUD_HEIGHT_PT: f64 = 42.0;
 const MANUAL_TICK_BASE_SECS: f64 = 0.12;
 const MANUAL_TICK_MAX_BACKOFF: u32 = 1;
 
-/// 自动滚动状态机节拍: 发送大步距滚轮 -> 等待 180ms 惯性/弹性回弹稳定 -> 抓帧拼接 -> 立即下一跳.
-const AUTO_NEXT_STEP_SECS: f64 = 0.03;
-const AUTO_SETTLE_SECS: f64 = 0.18;
-const AUTO_RETRY_SETTLE_SECS: f64 = 0.22;
-const AUTO_BOTTOM_CONFIRM_SECS: f64 = 0.18;
+/// 自动滚动状态机节拍: 发送温和步距滚轮 -> 等待 240ms 平滑滚动/重绘稳定 -> 抓帧拼接 -> 视需要等待惯性落稳后下一跳.
+const AUTO_NEXT_STEP_SECS: f64 = 0.04;
+const AUTO_MOMENTUM_COOLDOWN_SECS: f64 = 0.14;
+const AUTO_SETTLE_SECS: f64 = 0.24;
+const AUTO_EXTRA_SETTLE_SECS: f64 = 0.24;
+const AUTO_BOTTOM_CONFIRM_SECS: f64 = 0.32;
+const AUTO_CAPTURE_RETRY_SECS: f64 = 0.22;
+
+/// 连续抓帧失败的安全重试上限, 防止瞬时抓屏抖动导致半途误停.
+const MAX_CAPTURE_FAIL_STREAK: u32 = 4;
 
 /// 自动滚动期间若用户主动将鼠标移离中心超过此距离 (pt), 立刻安全暂停自动滚动, 绝不抢鼠标或误滚其他窗口.
 const USER_MOUSE_ESCAPE_PT: f64 = 52.0;
 
-/// 自动滚动单步期望推进的可滚动视口比例 (~46%, 保留 >50% 重叠供无损精匹配).
-const TARGET_VIEWPORT_FRACTION: f64 = 0.46;
+/// 自动滚动单步期望推进的可滚动视口比例 (~38%, 保留 >=50% 重叠供无损精匹配, 且上限严格受逻辑视口与缩放倍率约束).
+const TARGET_VIEWPORT_FRACTION: f64 = 0.38;
+const MIN_SCROLL_GAIN: f64 = 0.40;
+const MAX_SCROLL_GAIN: f64 = 2.20;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PendingScrollCmd {
+    Pixel { nudge_mult: f64 },
+    LineProbe,
+    ReverseNudge { frac: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AutoRetryPlan {
+    Scroll {
+        cmd: PendingScrollCmd,
+        settle_secs: f64,
+        next_gain_mult: f64,
+    },
+    WaitOnly {
+        delay_secs: f64,
+        next_gain_mult: f64,
+    },
+    ConfirmBottom {
+        delay_secs: f64,
+    },
+}
+
+fn compute_auto_scroll_step_pt(
+    rect_span_pt: f64,
+    content_span_px: u32,
+    effective_scale: f64,
+    scroll_gain: f64,
+    nudge_mult: f64,
+) -> i32 {
+    let scale = effective_scale.max(1.0);
+    let content_span_pt = if content_span_px > 0 {
+        (f64::from(content_span_px) / scale).max(48.0)
+    } else {
+        rect_span_pt.max(48.0)
+    };
+    let min_pt = (content_span_pt * 0.20).clamp(32.0, 120.0);
+    let max_pt = (content_span_pt * 0.50).clamp(min_pt, 460.0);
+    let base_pt = (content_span_pt * TARGET_VIEWPORT_FRACTION).clamp(min_pt, max_pt.min(340.0));
+    (base_pt * scroll_gain * nudge_mult)
+        .round()
+        .clamp(min_pt, max_pt) as i32
+}
+
+fn compute_line_probe_steps(content_span_pt: f64) -> i32 {
+    (content_span_pt / 65.0).round().clamp(2.0, 6.0) as i32
+}
+
+fn compute_reverse_nudge_pt(content_span_pt: f64, frac: f64) -> i32 {
+    let min_pt = 32.0_f64.min((content_span_pt * 0.45).max(16.0));
+    let max_pt = (content_span_pt * 0.45).clamp(min_pt, 280.0);
+    (content_span_pt * frac).round().clamp(min_pt, max_pt) as i32
+}
+
+fn next_scroll_gain(current_gain: f64, delta_px: u32, content_span_px: u32) -> f64 {
+    let content_span = f64::from(content_span_px.max(120));
+    let target_px = (content_span * TARGET_VIEWPORT_FRACTION).clamp(96.0, 760.0);
+    let d = f64::from(delta_px);
+    if d < target_px * 0.30 {
+        (current_gain * 1.25).clamp(MIN_SCROLL_GAIN, MAX_SCROLL_GAIN)
+    } else if d > content_span * 0.50 {
+        (current_gain * 0.70).clamp(MIN_SCROLL_GAIN, MAX_SCROLL_GAIN)
+    } else {
+        current_gain.clamp(MIN_SCROLL_GAIN, MAX_SCROLL_GAIN)
+    }
+}
+
+fn plan_stationary_retry(unchanged_streak: u32) -> AutoRetryPlan {
+    match unchanged_streak {
+        0 | 1 => AutoRetryPlan::Scroll {
+            cmd: PendingScrollCmd::Pixel { nudge_mult: 1.0 },
+            settle_secs: 0.26,
+            next_gain_mult: 1.0,
+        },
+        2 => AutoRetryPlan::Scroll {
+            cmd: PendingScrollCmd::Pixel { nudge_mult: 1.20 },
+            settle_secs: 0.34,
+            next_gain_mult: 1.0,
+        },
+        3 => AutoRetryPlan::Scroll {
+            cmd: PendingScrollCmd::LineProbe,
+            settle_secs: 0.42,
+            next_gain_mult: 1.0,
+        },
+        _ => AutoRetryPlan::ConfirmBottom {
+            delay_secs: AUTO_BOTTOM_CONFIRM_SECS,
+        },
+    }
+}
+
+fn plan_unmatched_recovery(unmatched_streak: u32) -> AutoRetryPlan {
+    match unmatched_streak {
+        // 首次失配绝不加大步距: 优先静默等待动画/模糊落稳, 并下调步进倍率
+        0 | 1 => AutoRetryPlan::WaitOnly {
+            delay_secs: AUTO_EXTRA_SETTLE_SECS,
+            next_gain_mult: 0.65,
+        },
+        // 仍失配多为单步越过重叠窗口: 小幅回拉找回重叠区并继续压低步距
+        2 => AutoRetryPlan::Scroll {
+            cmd: PendingScrollCmd::ReverseNudge { frac: 0.30 },
+            settle_secs: AUTO_SETTLE_SECS,
+            next_gain_mult: 0.65,
+        },
+        3 => AutoRetryPlan::Scroll {
+            cmd: PendingScrollCmd::ReverseNudge { frac: 0.22 },
+            settle_secs: 0.28,
+            next_gain_mult: 0.65,
+        },
+        _ => AutoRetryPlan::ConfirmBottom {
+            delay_secs: AUTO_BOTTOM_CONFIRM_SECS,
+        },
+    }
+}
+
+fn compute_restore_scroll_plan(
+    axis: ScrollAxis,
+    start_offset_px: i64,
+    end_offset_px: i64,
+    effective_scale: f64,
+    use_line_units: bool,
+) -> Option<(ScrollDirection, u32, i32)> {
+    let delta_px = end_offset_px.saturating_sub(start_offset_px);
+    if delta_px == 0 {
+        return None;
+    }
+    let dir = match (axis, delta_px > 0) {
+        (ScrollAxis::Vertical, true) => ScrollDirection::Up,
+        (ScrollAxis::Vertical, false) => ScrollDirection::Down,
+        (ScrollAxis::Horizontal, true) => ScrollDirection::Left,
+        (ScrollAxis::Horizontal, false) => ScrollDirection::Right,
+    };
+    let raw_pt = (delta_px.unsigned_abs() as f64) / effective_scale.max(1.0);
+    if use_line_units {
+        let lines = (raw_pt / 24.0).round().clamp(1.0, 200.0) as i32;
+        Some((dir, 1_u32, lines))
+    } else {
+        let pts = raw_pt.round().clamp(1.0, 25_600.0) as i32;
+        Some((dir, 0_u32, pts))
+    }
+}
+
+fn post_scroll_wheel_pulses(
+    pt: CGPoint,
+    dir: ScrollDirection,
+    units: u32,
+    total_delta: i32,
+    pulses: i32,
+) {
+    if total_delta <= 0 || pulses <= 0 {
+        return;
+    }
+    let (wheel_count, sign, is_horiz) = match dir {
+        ScrollDirection::Down => (1_u32, -1_i32, false),
+        ScrollDirection::Up => (1_u32, 1_i32, false),
+        ScrollDirection::Right => (2_u32, -1_i32, true),
+        ScrollDirection::Left => (2_u32, 1_i32, true),
+    };
+    let pulses = pulses.min(total_delta).max(1);
+    let base_pulse = total_delta / pulses;
+    let rem = total_delta - base_pulse * pulses;
+
+    // SAFETY: CoreGraphics `CGEventCreateScrollWheelEvent2` / `CGEventSetLocation` / `CGEventPost` / `CFRelease` 均传有效参数并即时释放.
+    unsafe {
+        for i in 0..pulses {
+            let mag = base_pulse + if i == pulses - 1 { rem } else { 0 };
+            let delta = sign * mag;
+            if delta == 0 {
+                continue;
+            }
+            let (w1, w2) = if is_horiz { (0, delta) } else { (delta, 0) };
+            let ev = CGEventCreateScrollWheelEvent2(ptr::null(), units, wheel_count, w1, w2, 0);
+            if !ev.is_null() {
+                CGEventSetLocation(ev, pt);
+                CGEventPost(0, ev);
+                CFRelease(ev.cast_const());
+            }
+        }
+    }
+}
+
+fn compute_restore_pulses(total_delta: i32, units: u32) -> i32 {
+    if total_delta <= 0 {
+        return 0;
+    }
+    let (max_step, max_pulses) = if units == 1 { (12, 40) } else { (160, 160) };
+    total_delta
+        .saturating_add(max_step - 1)
+        .checked_div(max_step)
+        .unwrap_or(1)
+        .clamp(1, max_pulses)
+}
+
+fn pick_safe_scroll_point(rect: LogicalRect, blockers: &[LogicalRect]) -> (f64, f64) {
+    let candidates = [
+        (0.50, 0.50),
+        (0.50, 0.28),
+        (0.50, 0.72),
+        (0.50, 0.16),
+        (0.50, 0.84),
+        (0.30, 0.50),
+        (0.70, 0.50),
+        (0.30, 0.28),
+        (0.70, 0.28),
+        (0.30, 0.72),
+        (0.70, 0.72),
+    ];
+    let pad = 8.0;
+    for (fx, fy) in candidates {
+        let px = rect.x + rect.w * fx;
+        let py = rect.y + rect.h * fy;
+        let blocked = blockers.iter().any(|b| {
+            px >= b.x - pad && px <= b.x + b.w + pad && py >= b.y - pad && py <= b.y + b.h + pad
+        });
+        if !blocked {
+            return (px, py);
+        }
+    }
+    (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScrollPhase {
@@ -104,8 +331,17 @@ struct ScrollSessionState {
     locked_crop: Option<LockedCrop>,
     stitcher: Option<ScrollStitcher>,
     phase: ScrollPhase,
+    auto_dir: ScrollDirection,
     scroll_gain: f64,
     unchanged_streak: u32,
+    unmatched_streak: u32,
+    capture_fail_streak: u32,
+    pending_scroll_cmd: PendingScrollCmd,
+    pending_settle_secs: f64,
+    last_cmd_was_reverse: bool,
+    last_cmd_was_line_probe: bool,
+    auto_used_line_scroll: bool,
+    auto_start_offset_px: Option<(ScrollAxis, i64)>,
     paused_by_mouse: bool,
     auto_cursor_cg: CGPoint,
     limit_reached: bool,
@@ -121,13 +357,25 @@ struct ScrollSessionState {
     perm_btn: Option<Retained<NSButton>>,
     dim_label: Option<Retained<NSTextField>>,
     auto_btn: Option<Retained<NSButton>>,
+    dir_btns: Vec<(ScrollDirection, Retained<NSButton>)>,
     timer: Option<Retained<NSTimer>>,
     global_esc: Option<pal::macos::MacosGlobalEscMonitor>,
     esc_triggered: Arc<AtomicBool>,
     capture_scratch: Vec<u8>,
     manual_backoff_step: u32,
+    frames_captured: u64,
+    frames_stitched: u64,
+    capture_total_ms: u64,
     started_at: std::time::Instant,
     used_auto_scroll: bool,
+}
+
+fn fit_scroll_pin_size(raw_w: u32, raw_h: u32, scale: f64, max_w: f64, max_h: f64) -> (f64, f64) {
+    let s = scale.max(1.0);
+    let nat_w = (f64::from(raw_w) / s).max(1.0);
+    let nat_h = (f64::from(raw_h) / s).max(1.0);
+    let fit = (max_w / nat_w).min(max_h / nat_h).min(1.0);
+    ((nat_w * fit).max(1.0), (nat_h * fit).max(1.0))
 }
 
 impl ScrollSessionState {
@@ -138,11 +386,48 @@ impl ScrollSessionState {
         )
     }
 
-    fn scroll_center_cg(&self) -> CGPoint {
-        CGPoint::new(
-            self.rect.x + self.rect.w * 0.5,
-            self.rect.y + self.rect.h * 0.5,
-        )
+    fn scroll_point_cg(&self) -> CGPoint {
+        let mut blockers = Vec::with_capacity(2);
+        for win in [self.hud_win.as_ref(), self.guide_banner_win.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if win.isVisible() {
+                let f = win.frame();
+                let cg_y = self.primary_h - (f.origin.y + f.size.height);
+                blockers.push(LogicalRect {
+                    x: f.origin.x,
+                    y: cg_y,
+                    w: f.size.width,
+                    h: f.size.height,
+                });
+            }
+        }
+        let (x, y) = pick_safe_scroll_point(self.rect, &blockers);
+        CGPoint::new(x, y)
+    }
+
+    fn content_span_info(&self, dir: ScrollDirection) -> (f64, u32, f64) {
+        let span_pt = match dir.axis() {
+            ScrollAxis::Vertical => self.rect.h,
+            ScrollAxis::Horizontal => self.rect.w,
+        };
+        let scale = self.locked_crop.map_or(1.0, |c| c.effective_scale).max(1.0);
+        let content_span_px = self
+            .stitcher
+            .as_ref()
+            .map_or(0, |s| s.scrollable_content_span_px(dir));
+        (span_pt, content_span_px, scale)
+    }
+
+    fn reset_auto_tracking(&mut self) {
+        self.unchanged_streak = 0;
+        self.unmatched_streak = 0;
+        self.capture_fail_streak = 0;
+        self.pending_scroll_cmd = PendingScrollCmd::Pixel { nudge_mult: 1.0 };
+        self.pending_settle_secs = AUTO_SETTLE_SECS;
+        self.last_cmd_was_reverse = false;
+        self.last_cmd_was_line_probe = false;
     }
 
     fn current_mouse_cg(&self) -> CGPoint {
@@ -167,11 +452,16 @@ impl ScrollSessionState {
                 None
             }
         });
-        let (raw_w, raw_h) = pal::macos::capture_macos_rect_rgba_into(
+        let cap_started = std::time::Instant::now();
+        let captured = pal::macos::capture_macos_rect_rgba_into(
             self.rect,
             below_win,
             &mut self.capture_scratch,
-        )?;
+        );
+        let cap_ms = u64::try_from(cap_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (raw_w, raw_h) = captured?;
+        self.frames_captured = self.frames_captured.saturating_add(1);
+        self.capture_total_ms = self.capture_total_ms.saturating_add(cap_ms);
         if raw_w < 16 || raw_h < 16 {
             return None;
         }
@@ -246,7 +536,7 @@ impl ScrollSessionState {
                         }
                         ScrollPhase::BottomConfirming => {
                             if zh {
-                                "确认底部…"
+                                "确认边界…"
                             } else {
                                 "Finishing…"
                             }
@@ -274,7 +564,11 @@ impl ScrollSessionState {
                         }
                     }
                 };
-                format!("{} × {} · {status}", st.width, st.total_height_px())
+                format!(
+                    "{} × {} · {status}",
+                    st.total_width_px(),
+                    st.total_height_px()
+                )
             } else {
                 "...".to_string()
             };
@@ -289,38 +583,63 @@ impl ScrollSessionState {
             };
             btn.setTitle(&NSString::from_str(title));
         }
-    }
-
-    /// 计算并发送一次平滑自适应大步距向下滚轮 (约 46% 视口高度, 分 4 枚像素脉冲投递, 兼顾高速与跨 App 稳定性).
-    fn post_adaptive_scroll_step(&self, nudge_mult: f64) {
-        let base_pt = (self.rect.h * TARGET_VIEWPORT_FRACTION).clamp(160.0, 440.0);
-        let total_px = (base_pt * self.scroll_gain * nudge_mult)
-            .round()
-            .clamp(140.0, 720.0) as i32;
-        let pulses = 4_i32;
-        let base_pulse = total_px / pulses;
-        let rem = total_px - base_pulse * pulses;
-        let pt = self.scroll_center_cg();
-
-        // SAFETY: CoreGraphics `CGEventCreateScrollWheelEvent2` / `CGEventSetLocation` / `CGEventPost` / `CFRelease` 均传有效参数并即时释放.
-        unsafe {
-            for i in 0..pulses {
-                let delta = -(base_pulse + if i == pulses - 1 { rem } else { 0 });
-                if delta == 0 {
-                    continue;
-                }
-                let ev = CGEventCreateScrollWheelEvent2(ptr::null(), 0, 1, delta, 0, 0);
-                if !ev.is_null() {
-                    CGEventSetLocation(ev, pt);
-                    CGEventPost(0, ev);
-                    CFRelease(ev.cast_const());
-                }
-            }
+        let locked_axis = self.stitcher.as_ref().and_then(ScrollStitcher::axis);
+        for (dir, btn) in &self.dir_btns {
+            let selected = *dir == self.auto_dir;
+            let allowed = locked_axis.is_none_or(|ax| ax == dir.axis());
+            btn.setEnabled(allowed);
+            btn.setBezelColor(selected.then(NSColor::controlAccentColor).as_deref());
         }
     }
 
+    /// 根据当前指令发送平滑自适应四向滚轮 (`↓` / `↑` / `→` / `←`):
+    /// - 常规步距受逻辑视口与 Retina 缩放倍率双约束, 始终保留 >=50% 重叠窗口;
+    /// - 连续无响应时补发一次行级滚轮探针 (`units = 1`), 兼容忽略纯像素事件的应用;
+    /// - 失配时支持反向小步回拉找回丢失的重叠区.
+    fn post_scroll_command(&mut self, cmd: PendingScrollCmd) {
+        let pt = self.scroll_point_cg();
+        let (target_dir, is_reverse) = match cmd {
+            PendingScrollCmd::ReverseNudge { .. } => (self.auto_dir.opposite(), true),
+            PendingScrollCmd::Pixel { .. } | PendingScrollCmd::LineProbe => (self.auto_dir, false),
+        };
+        self.last_cmd_was_reverse = is_reverse;
+        self.last_cmd_was_line_probe = matches!(cmd, PendingScrollCmd::LineProbe);
+
+        let (span_pt, content_span_px, scale) = self.content_span_info(target_dir);
+        let content_span_pt = if content_span_px > 0 {
+            (f64::from(content_span_px) / scale).max(48.0)
+        } else {
+            span_pt.max(48.0)
+        };
+
+        let (units, total_delta, pulses) = match cmd {
+            PendingScrollCmd::Pixel { nudge_mult } => {
+                let total_pt = compute_auto_scroll_step_pt(
+                    span_pt,
+                    content_span_px,
+                    scale,
+                    self.scroll_gain,
+                    nudge_mult,
+                );
+                let pulses = (total_pt / 56).clamp(4, 8);
+                (0_u32, total_pt, pulses)
+            }
+            PendingScrollCmd::ReverseNudge { frac } => {
+                let total_pt = compute_reverse_nudge_pt(content_span_pt, frac);
+                let pulses = (total_pt / 56).clamp(3, 6);
+                (0_u32, total_pt, pulses)
+            }
+            PendingScrollCmd::LineProbe => {
+                let lines = compute_line_probe_steps(content_span_pt);
+                (1_u32, lines, 1_i32)
+            }
+        };
+
+        post_scroll_wheel_pulses(pt, target_dir, units, total_delta, pulses);
+    }
+
     fn warp_cursor_to_scroll_center(&mut self) {
-        let pt = self.scroll_center_cg();
+        let pt = self.scroll_point_cg();
         self.auto_cursor_cg = pt;
         // SAFETY: 有效屏幕坐标.
         unsafe {
@@ -328,24 +647,20 @@ impl ScrollSessionState {
         }
     }
 
-    fn adapt_scroll_gain(&mut self, delta_y: u32) {
-        let content_h = self
-            .stitcher
-            .as_ref()
-            .map_or(480, ScrollStitcher::scrollable_content_height_px)
-            .max(120) as f64;
-        let target_px = (content_h * TARGET_VIEWPORT_FRACTION).clamp(140.0, 960.0);
-        let dy = f64::from(delta_y);
-        if dy < target_px * 0.42 {
-            self.scroll_gain = (self.scroll_gain * 1.45).clamp(0.45, 3.2);
-        } else if dy > content_h * 0.65 {
-            self.scroll_gain = (self.scroll_gain * 0.72).clamp(0.45, 3.2);
+    fn adapt_scroll_gain(&mut self, delta_px: u32) -> f64 {
+        let (_, content_span_px, _) = self.content_span_info(self.auto_dir);
+        let effective_span = content_span_px.max(120);
+        self.scroll_gain = next_scroll_gain(self.scroll_gain, delta_px, effective_span);
+        if f64::from(delta_px) > f64::from(effective_span) * 0.44 {
+            AUTO_MOMENTUM_COOLDOWN_SECS
+        } else {
+            AUTO_NEXT_STEP_SECS
         }
     }
 
     fn pause_auto(&mut self, by_mouse: bool) {
         self.phase = ScrollPhase::Manual;
-        self.unchanged_streak = 0;
+        self.reset_auto_tracking();
         self.paused_by_mouse = by_mouse;
         self.manual_backoff_step = 0;
         self.update_hud_labels();
@@ -392,6 +707,22 @@ impl ScrollSessionState {
             return;
         }
         let scale = self.locked_crop.map_or(2.0, |c| c.effective_scale).max(1.0);
+        // 在销毁浮窗与消费 stitcher 前先算出原位恢复方案, 隐藏自身后再发反向脉冲归还目标视口位置
+        let restore_pt = self.scroll_point_cg();
+        let restore_plan = if self.used_auto_scroll && self.ax_perm_ok {
+            self.auto_start_offset_px.and_then(|(axis, start_px)| {
+                let end_px = self.stitcher.as_ref()?.scroll_offset_px(axis);
+                compute_restore_scroll_plan(
+                    axis,
+                    start_px,
+                    end_px,
+                    scale,
+                    self.auto_used_line_scroll,
+                )
+            })
+        } else {
+            None
+        };
         let stitched = self
             .stitcher
             .take()
@@ -402,6 +733,10 @@ impl ScrollSessionState {
             });
 
         self.shutdown();
+        if let Some((dir, units, total_delta)) = restore_plan {
+            let pulses = compute_restore_pulses(total_delta, units);
+            post_scroll_wheel_pulses(restore_pt, dir, units, total_delta, pulses);
+        }
 
         let Some((raw_w, raw_h, raw_rgba)) = stitched else {
             return;
@@ -412,10 +747,14 @@ impl ScrollSessionState {
             FinishAction::Pin => "pin",
             FinishAction::Cancel => "cancel",
         };
+        let capture_avg_ms = self.capture_total_ms.checked_div(self.frames_captured);
         crate::telemetry::track(crate::telemetry::TelemetryEvent::ScrollFinished {
             action: action_label,
             height_px: u64::from(raw_h),
             auto_scroll: self.used_auto_scroll,
+            frames_captured: (self.frames_captured > 0).then_some(self.frames_captured),
+            frames_stitched: (self.frames_stitched > 0).then_some(self.frames_stitched),
+            capture_avg_ms,
             duration_ms: u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
         });
         crate::telemetry::flush();
@@ -500,8 +839,9 @@ impl ScrollSessionState {
                 .is_ok()
                 {
                     if let Ok(exe) = std::env::current_exe() {
-                        let init_w = (f64::from(raw_w) / scale).clamp(160.0, 520.0);
-                        let init_h = (f64::from(raw_h) / scale).clamp(160.0, 760.0);
+                        // 等比缩放至合理初始窗口尺寸, 防止长/宽滚动截图在 Pin 窗口中被非均匀拉伸变形
+                        let (init_w, init_h) =
+                            fit_scroll_pin_size(raw_w, raw_h, scale, 960.0, 760.0);
                         let mut cmd = ProcessCommand::new(exe);
                         cmd.args([
                             "_pin",
@@ -669,6 +1009,7 @@ define_class!(
                         if st.stitcher.is_none() {
                             let rgba = std::mem::take(&mut st.capture_scratch);
                             st.stitcher = Some(ScrollStitcher::new(w, h, rgba));
+                            st.frames_stitched = st.frames_stitched.saturating_add(1);
                             st.update_hud_labels();
                             changed = true;
                         } else {
@@ -678,12 +1019,11 @@ define_class!(
                                     capture_scratch,
                                     ..
                                 } = &mut *st;
-                                stitcher
-                                    .as_mut()
-                                    .map(|s| s.push_frame(h, capture_scratch))
+                                stitcher.as_mut().map(|s| s.push_frame(h, capture_scratch))
                             };
                             match outcome {
                                 Some(ScrollStepOutcome::Appended { .. }) => {
+                                    st.frames_stitched = st.frames_stitched.saturating_add(1);
                                     st.paused_by_mouse = false;
                                     st.update_hud_labels();
                                     changed = true;
@@ -712,14 +1052,13 @@ define_class!(
                         st.pause_auto(true);
                         MANUAL_TICK_BASE_SECS
                     } else {
-                        let nudge = if st.unchanged_streak > 0 { 1.35 } else { 1.0 };
-                        st.post_adaptive_scroll_step(nudge);
+                        let cmd = st.pending_scroll_cmd;
+                        let settle = st.pending_settle_secs;
+                        st.pending_scroll_cmd = PendingScrollCmd::Pixel { nudge_mult: 1.0 };
+                        st.pending_settle_secs = AUTO_SETTLE_SECS;
+                        st.post_scroll_command(cmd);
                         st.phase = ScrollPhase::AutoSettling;
-                        if st.unchanged_streak > 0 {
-                            AUTO_RETRY_SETTLE_SECS
-                        } else {
-                            AUTO_SETTLE_SECS
-                        }
+                        settle
                     }
                 }
                 ScrollPhase::AutoSettling => {
@@ -727,9 +1066,12 @@ define_class!(
                         st.pause_auto(true);
                         MANUAL_TICK_BASE_SECS
                     } else if let Some((w, h)) = st.capture_interior_frame_into() {
+                        st.capture_fail_streak = 0;
                         if st.stitcher.is_none() {
                             let rgba = std::mem::take(&mut st.capture_scratch);
                             st.stitcher = Some(ScrollStitcher::new(w, h, rgba));
+                            st.frames_stitched = st.frames_stitched.saturating_add(1);
+                            st.reset_auto_tracking();
                             st.phase = ScrollPhase::AutoScrolling;
                             st.update_hud_labels();
                             AUTO_NEXT_STEP_SECS
@@ -738,19 +1080,33 @@ define_class!(
                                 let ScrollSessionState {
                                     stitcher,
                                     capture_scratch,
+                                    auto_dir,
+                                    last_cmd_was_reverse,
                                     ..
                                 } = &mut *st;
+                                let axis_locked =
+                                    stitcher.as_ref().and_then(ScrollStitcher::axis).is_some();
+                                let hint = if *last_cmd_was_reverse && axis_locked {
+                                    None
+                                } else {
+                                    Some(*auto_dir)
+                                };
+                                *last_cmd_was_reverse = false;
                                 stitcher
                                     .as_mut()
-                                    .map(|s| s.push_frame(h, capture_scratch))
+                                    .map(|s| s.push_frame_directed(h, capture_scratch, hint))
                             };
                             match outcome {
                                 Some(ScrollStepOutcome::Appended { delta_y, .. }) => {
-                                    st.unchanged_streak = 0;
-                                    st.adapt_scroll_gain(delta_y);
+                                    st.frames_stitched = st.frames_stitched.saturating_add(1);
+                                    if st.last_cmd_was_line_probe {
+                                        st.auto_used_line_scroll = true;
+                                    }
+                                    st.reset_auto_tracking();
+                                    let cooldown = st.adapt_scroll_gain(delta_y);
                                     st.phase = ScrollPhase::AutoScrolling;
                                     st.update_hud_labels();
-                                    AUTO_NEXT_STEP_SECS
+                                    cooldown
                                 }
                                 Some(ScrollStepOutcome::LimitReached { .. }) => {
                                     st.limit_reached = true;
@@ -758,54 +1114,107 @@ define_class!(
                                     st.finish_with_action(FinishAction::SaveAndCopy);
                                     return;
                                 }
+                                Some(ScrollStepOutcome::Unmatched) => {
+                                    st.unmatched_streak = st.unmatched_streak.saturating_add(1);
+                                    let plan = plan_unmatched_recovery(st.unmatched_streak);
+                                    match plan {
+                                        AutoRetryPlan::WaitOnly {
+                                            delay_secs,
+                                            next_gain_mult,
+                                        } => {
+                                            st.scroll_gain = (st.scroll_gain * next_gain_mult)
+                                                .clamp(MIN_SCROLL_GAIN, MAX_SCROLL_GAIN);
+                                            delay_secs
+                                        }
+                                        AutoRetryPlan::Scroll {
+                                            cmd,
+                                            settle_secs,
+                                            next_gain_mult,
+                                        } => {
+                                            st.scroll_gain = (st.scroll_gain * next_gain_mult)
+                                                .clamp(MIN_SCROLL_GAIN, MAX_SCROLL_GAIN);
+                                            st.pending_scroll_cmd = cmd;
+                                            st.pending_settle_secs = settle_secs;
+                                            st.phase = ScrollPhase::AutoScrolling;
+                                            AUTO_NEXT_STEP_SECS
+                                        }
+                                        AutoRetryPlan::ConfirmBottom { delay_secs } => {
+                                            st.phase = ScrollPhase::BottomConfirming;
+                                            st.update_hud_labels();
+                                            delay_secs
+                                        }
+                                    }
+                                }
                                 Some(ScrollStepOutcome::Unchanged) | None => {
+                                    st.unmatched_streak = 0;
                                     st.unchanged_streak = st.unchanged_streak.saturating_add(1);
-                                    if st.unchanged_streak == 1 {
-                                        // 首次无变化: 稍微加力试探一次, 排除懒加载瞬间卡顿
-                                        st.phase = ScrollPhase::AutoScrolling;
-                                        AUTO_NEXT_STEP_SECS
-                                    } else {
-                                        // 二次仍无变化: 立即停止发送任何滚轮事件, 进入纯静默触底复核
-                                        st.phase = ScrollPhase::BottomConfirming;
-                                        st.update_hud_labels();
-                                        AUTO_BOTTOM_CONFIRM_SECS
+                                    let plan = plan_stationary_retry(st.unchanged_streak);
+                                    match plan {
+                                        AutoRetryPlan::Scroll {
+                                            cmd, settle_secs, ..
+                                        } => {
+                                            st.pending_scroll_cmd = cmd;
+                                            st.pending_settle_secs = settle_secs;
+                                            st.phase = ScrollPhase::AutoScrolling;
+                                            AUTO_NEXT_STEP_SECS
+                                        }
+                                        AutoRetryPlan::WaitOnly { delay_secs, .. } => delay_secs,
+                                        AutoRetryPlan::ConfirmBottom { delay_secs } => {
+                                            st.phase = ScrollPhase::BottomConfirming;
+                                            st.update_hud_labels();
+                                            delay_secs
+                                        }
                                     }
                                 }
                             }
                         }
                     } else {
-                        st.phase = ScrollPhase::BottomConfirming;
-                        st.update_hud_labels();
-                        AUTO_BOTTOM_CONFIRM_SECS
+                        st.capture_fail_streak = st.capture_fail_streak.saturating_add(1);
+                        if st.capture_fail_streak < MAX_CAPTURE_FAIL_STREAK {
+                            AUTO_CAPTURE_RETRY_SECS
+                        } else {
+                            st.phase = ScrollPhase::BottomConfirming;
+                            st.update_hud_labels();
+                            AUTO_BOTTOM_CONFIRM_SECS
+                        }
                     }
                 }
                 ScrollPhase::BottomConfirming => {
-                    // 此阶段绝不再发滚轮事件, 仅静默复核一次确保弹性回弹已完全落稳
+                    // 此阶段绝不再发滚轮事件, 仅静默复核一次确保弹性回弹/懒加载已落稳
                     if let Some((_, h)) = st.capture_interior_frame_into() {
+                        st.capture_fail_streak = 0;
                         let outcome = {
                             let ScrollSessionState {
                                 stitcher,
                                 capture_scratch,
+                                auto_dir,
                                 ..
                             } = &mut *st;
+                            let dir = *auto_dir;
                             stitcher
                                 .as_mut()
-                                .map(|s| s.push_frame(h, capture_scratch))
+                                .map(|s| s.push_frame_directed(h, capture_scratch, Some(dir)))
                         };
                         if let Some(ScrollStepOutcome::Appended { delta_y, .. }) = outcome {
-                            st.unchanged_streak = 0;
-                            st.adapt_scroll_gain(delta_y);
+                            st.frames_stitched = st.frames_stitched.saturating_add(1);
+                            st.reset_auto_tracking();
+                            let cooldown = st.adapt_scroll_gain(delta_y);
                             st.phase = ScrollPhase::AutoScrolling;
                             st.update_hud_labels();
-                            AUTO_NEXT_STEP_SECS
+                            cooldown
                         } else {
-                            // 确认已到底部: 立即自动保存到默认截屏目录 + 复制剪贴板 + 弹出原生完成 HUD
+                            // 确认已到底部 (或已耗尽失配恢复次数): 自动保存并复制剪贴板
                             st.finish_with_action(FinishAction::SaveAndCopy);
                             return;
                         }
                     } else {
-                        st.finish_with_action(FinishAction::SaveAndCopy);
-                        return;
+                        st.capture_fail_streak = st.capture_fail_streak.saturating_add(1);
+                        if st.capture_fail_streak < MAX_CAPTURE_FAIL_STREAK {
+                            AUTO_CAPTURE_RETRY_SECS
+                        } else {
+                            st.finish_with_action(FinishAction::SaveAndCopy);
+                            return;
+                        }
                     }
                 }
             };
@@ -813,6 +1222,26 @@ define_class!(
             if st.phase != ScrollPhase::Finished {
                 timer.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(next_delay));
             }
+        }
+
+        #[unsafe(method(onSelectDirDown:))]
+        fn on_select_dir_down(&self, _sender: &AnyObject) {
+            self.set_auto_direction(ScrollDirection::Down);
+        }
+
+        #[unsafe(method(onSelectDirUp:))]
+        fn on_select_dir_up(&self, _sender: &AnyObject) {
+            self.set_auto_direction(ScrollDirection::Up);
+        }
+
+        #[unsafe(method(onSelectDirRight:))]
+        fn on_select_dir_right(&self, _sender: &AnyObject) {
+            self.set_auto_direction(ScrollDirection::Right);
+        }
+
+        #[unsafe(method(onSelectDirLeft:))]
+        fn on_select_dir_left(&self, _sender: &AnyObject) {
+            self.set_auto_direction(ScrollDirection::Left);
         }
 
         #[unsafe(method(onToggleAuto:))]
@@ -827,6 +1256,14 @@ define_class!(
                     t.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(MANUAL_TICK_BASE_SECS));
                 }
                 return;
+            }
+            if let Some(locked) = st.stitcher.as_ref().and_then(ScrollStitcher::axis)
+                && locked != st.auto_dir.axis()
+            {
+                st.auto_dir = match locked {
+                    ScrollAxis::Vertical => ScrollDirection::Down,
+                    ScrollAxis::Horizontal => ScrollDirection::Right,
+                };
             }
             let ax_ok = pal::macos::has_accessibility_permission();
             st.ax_perm_ok = ax_ok;
@@ -852,12 +1289,24 @@ define_class!(
                 let _ = pal::macos::request_accessibility_permission_prompt();
                 return;
             }
-            // 启动自动滚动前将鼠标移入滚动区域中心并立刻发送第一记大步距滚轮
-            st.unchanged_streak = 0;
+            // 启动自动滚动前记录起始精确滚动偏移, 以便收口时优雅恢复原位
+            if st.auto_start_offset_px.is_none() {
+                let axis = st
+                    .stitcher
+                    .as_ref()
+                    .and_then(ScrollStitcher::axis)
+                    .unwrap_or_else(|| st.auto_dir.axis());
+                let start_px = st
+                    .stitcher
+                    .as_ref()
+                    .map_or(0, |s| s.scroll_offset_px(axis));
+                st.auto_start_offset_px = Some((axis, start_px));
+            }
+            st.reset_auto_tracking();
             st.paused_by_mouse = false;
             st.scroll_gain = 1.0;
             st.warp_cursor_to_scroll_center();
-            st.post_adaptive_scroll_step(1.0);
+            st.post_scroll_command(PendingScrollCmd::Pixel { nudge_mult: 1.0 });
             st.phase = ScrollPhase::AutoSettling;
             st.update_hud_labels();
             if let Some(t) = st.timer.as_ref() {
@@ -928,6 +1377,32 @@ define_class!(
     }
 );
 
+impl ScrollController {
+    fn set_auto_direction(&self, dir: ScrollDirection) {
+        let mut st = self.ivars().state.borrow_mut();
+        if st.phase == ScrollPhase::Finished {
+            return;
+        }
+        if let Some(locked) = st.stitcher.as_ref().and_then(ScrollStitcher::axis)
+            && locked != dir.axis()
+        {
+            return;
+        }
+        st.auto_dir = dir;
+        if st
+            .stitcher
+            .as_ref()
+            .and_then(ScrollStitcher::axis)
+            .is_none()
+        {
+            st.auto_start_offset_px = None;
+        }
+        st.reset_auto_tracking();
+        st.scroll_gain = 1.0;
+        st.update_hud_labels();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_scroll_window_macos(
     rect: LogicalRect,
@@ -989,7 +1464,7 @@ pub fn run_scroll_window_macos(
     let cfg = load_config();
     let onboarding_dismissed = cfg.scroll_onboarding_dismissed;
     let show_guide = !onboarding_dismissed || !screen_ok || !ax_ok;
-    let hud_w = if zh { 566.0 } else { 572.0 };
+    let hud_w = if zh { 686.0 } else { 692.0 };
     let vis_bounds = active_screen_visible_frame(mtm, rect, primary_height_logical);
     let mut hud_x = rect.x + (rect.w - hud_w) * 0.5;
     hud_x = hud_x.clamp(
@@ -1092,8 +1567,17 @@ pub fn run_scroll_window_macos(
         locked_crop: None,
         stitcher: None,
         phase: ScrollPhase::Manual,
+        auto_dir: ScrollDirection::Down,
         scroll_gain: 1.0,
         unchanged_streak: 0,
+        unmatched_streak: 0,
+        capture_fail_streak: 0,
+        pending_scroll_cmd: PendingScrollCmd::Pixel { nudge_mult: 1.0 },
+        pending_settle_secs: AUTO_SETTLE_SECS,
+        last_cmd_was_reverse: false,
+        last_cmd_was_line_probe: false,
+        auto_used_line_scroll: false,
+        auto_start_offset_px: None,
         paused_by_mouse: false,
         auto_cursor_cg: CGPoint::new(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
         limit_reached: false,
@@ -1109,11 +1593,15 @@ pub fn run_scroll_window_macos(
         perm_btn: None,
         dim_label: None,
         auto_btn: None,
+        dir_btns: Vec::new(),
         timer: None,
         global_esc,
         esc_triggered,
         capture_scratch: Vec::new(),
         manual_backoff_step: 0,
+        frames_captured: 0,
+        frames_stitched: 0,
+        capture_total_ms: 0,
         started_at: std::time::Instant::now(),
         used_auto_scroll: false,
     };
@@ -1132,6 +1620,7 @@ pub fn run_scroll_window_macos(
         if let Some((w, h)) = st.capture_interior_frame_into() {
             let rgba = std::mem::take(&mut st.capture_scratch);
             st.stitcher = Some(ScrollStitcher::new(w, h, rgba));
+            st.frames_stitched = st.frames_stitched.saturating_add(1);
         } else {
             st.locked_crop = Some(LockedCrop {
                 crop_w: (rect.w * scale).round().max(16.0) as u32,
@@ -1159,26 +1648,44 @@ pub fn run_scroll_window_macos(
         ("▶ Auto", "Save", "Pin", "Cancel", 64.0)
     };
 
+    let dir_specs = [
+        (ScrollDirection::Down, "↓", sel!(onSelectDirDown:)),
+        (ScrollDirection::Up, "↑", sel!(onSelectDirUp:)),
+        (ScrollDirection::Right, "→", sel!(onSelectDirRight:)),
+        (ScrollDirection::Left, "←", sel!(onSelectDirLeft:)),
+    ];
+    let mut dir_btns = Vec::with_capacity(4);
+    let mut cur_x = 212.0;
+    for (dir, glyph, action) in dir_specs {
+        let btn = make_hud_btn(mtm, glyph, cur_x, 28.0, &controller, action, false);
+        ve.addSubview(&btn);
+        dir_btns.push((dir, btn));
+        cur_x += 29.0;
+    }
+
+    let auto_x = cur_x + 4.0;
     let auto_btn = make_hud_btn(
         mtm,
         auto_t,
-        214.0,
+        auto_x,
         96.0,
         &controller,
         sel!(onToggleAuto:),
         false,
     );
+    let save_x = auto_x + 102.0;
     let save_btn = make_hud_btn(
         mtm,
         save_t,
-        316.0,
+        save_x,
         88.0,
         &controller,
         sel!(onFinishSave:),
         true,
     );
-    let pin_btn = make_hud_btn(mtm, pin_t, 410.0, 52.0, &controller, sel!(onPin:), false);
-    let cancel_x = 468.0;
+    let pin_x = save_x + 94.0;
+    let pin_btn = make_hud_btn(mtm, pin_t, pin_x, 52.0, &controller, sel!(onPin:), false);
+    let cancel_x = pin_x + 58.0;
     let cancel_btn = make_hud_btn(
         mtm,
         cancel_t,
@@ -1313,6 +1820,7 @@ pub fn run_scroll_window_macos(
         st.perm_btn = perm_btn_out;
         st.dim_label = Some(dim_lbl);
         st.auto_btn = Some(auto_btn);
+        st.dir_btns = dir_btns;
         st.timer = Some(timer);
         st.update_hud_labels();
     }
@@ -1370,4 +1878,137 @@ fn active_screen_visible_frame(mtm: MainThreadMarker, rect: LogicalRect, primary
         return first.visibleFrame();
     }
     NSRect::new(NSPoint::ZERO, NSSize::new(1440.0, 900.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_auto_scroll_step_pt_caps_within_overlap_window_for_small_and_retina_views() {
+        // 小选区 (260pt 高, 2x Retina 下粘性栏后仅剩 440px = 220pt) 绝不得强行跳 >=140pt
+        let small = compute_auto_scroll_step_pt(260.0, 440, 2.0, 1.0, 1.0);
+        assert_eq!(small, 84);
+        let small_max = compute_auto_scroll_step_pt(260.0, 440, 2.0, MAX_SCROLL_GAIN, 1.2);
+        assert!(
+            small_max <= 110,
+            "small step exceeded 50% overlap cap: {small_max}"
+        );
+
+        // 中型 2x Retina 窗口 (700pt 高, 粘性栏后剩 1180px = 590pt) 即使满增益也不得超过 295pt (590px)
+        let med_max = compute_auto_scroll_step_pt(700.0, 1180, 2.0, MAX_SCROLL_GAIN, 1.2);
+        assert!(
+            med_max <= 295,
+            "medium retina step exceeded 50% overlap cap: {med_max}"
+        );
+
+        // 大型 2x Retina 窗口仍保持 <= 460pt 上限
+        let large_max = compute_auto_scroll_step_pt(1200.0, 2200, 2.0, MAX_SCROLL_GAIN, 1.2);
+        assert!(large_max <= 460, "large step exceeded cap: {large_max}");
+    }
+
+    #[test]
+    fn next_scroll_gain_ramps_gently_and_backs_off_before_overshoot() {
+        let boosted = next_scroll_gain(1.0, 60, 1200);
+        assert!((boosted - 1.25).abs() < 1e-6);
+
+        let reduced = next_scroll_gain(1.5, 650, 1200);
+        assert!((reduced - 1.05).abs() < 1e-6);
+
+        let steady = next_scroll_gain(1.1, 450, 1200);
+        assert!((steady - 1.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn retry_plans_distinguish_stationary_vs_unmatched_and_line_probe() {
+        assert!(matches!(
+            plan_stationary_retry(1),
+            AutoRetryPlan::Scroll {
+                cmd: PendingScrollCmd::Pixel { .. },
+                ..
+            }
+        ));
+        assert!(matches!(
+            plan_stationary_retry(3),
+            AutoRetryPlan::Scroll {
+                cmd: PendingScrollCmd::LineProbe,
+                ..
+            }
+        ));
+        assert!(matches!(
+            plan_stationary_retry(4),
+            AutoRetryPlan::ConfirmBottom { .. }
+        ));
+
+        assert!(matches!(
+            plan_unmatched_recovery(1),
+            AutoRetryPlan::WaitOnly { .. }
+        ));
+        assert!(matches!(
+            plan_unmatched_recovery(2),
+            AutoRetryPlan::Scroll {
+                cmd: PendingScrollCmd::ReverseNudge { .. },
+                ..
+            }
+        ));
+        assert!(matches!(
+            plan_unmatched_recovery(4),
+            AutoRetryPlan::ConfirmBottom { .. }
+        ));
+    }
+
+    #[test]
+    fn pick_safe_scroll_point_avoids_hud_and_banner_blockers() {
+        let rect = LogicalRect {
+            x: 100.0,
+            y: 100.0,
+            w: 600.0,
+            h: 400.0,
+        };
+        let center_blocker = LogicalRect {
+            x: 150.0,
+            y: 260.0,
+            w: 500.0,
+            h: 80.0,
+        };
+        let (px, py) = pick_safe_scroll_point(rect, &[center_blocker]);
+        assert!(px > rect.x && px < rect.x + rect.w);
+        assert!(py > rect.y && py < rect.y + rect.h);
+        assert!(
+            py < center_blocker.y - 8.0 || py > center_blocker.y + center_blocker.h + 8.0,
+            "picked point ({px}, {py}) still inside blocker"
+        );
+    }
+
+    #[test]
+    fn compute_restore_scroll_plan_restores_exact_signed_displacement_for_all_directions() {
+        // 无位移时不得发送任何滚轮事件
+        assert_eq!(
+            compute_restore_scroll_plan(ScrollAxis::Vertical, 400, 400, 2.0, false),
+            None
+        );
+        // 向下滚动了 1800px (2x Retina = 900pt), 须向上滚回 900pt
+        assert_eq!(
+            compute_restore_scroll_plan(ScrollAxis::Vertical, 0, 1800, 2.0, false),
+            Some((ScrollDirection::Up, 0, 900))
+        );
+        // 从页面中间开始向上滚动了 1200px (2x Retina = 600pt), 须向下滚回 600pt
+        assert_eq!(
+            compute_restore_scroll_plan(ScrollAxis::Vertical, 800, -400, 2.0, false),
+            Some((ScrollDirection::Down, 0, 600))
+        );
+        // 横向向右滚动了 600px (1x = 600pt), 须向左滚回 600pt
+        assert_eq!(
+            compute_restore_scroll_plan(ScrollAxis::Horizontal, 0, 600, 1.0, false),
+            Some((ScrollDirection::Left, 0, 600))
+        );
+        // 若应用仅响应行级滚轮探针, 须用行级单位 (units=1) 恢复
+        assert_eq!(
+            compute_restore_scroll_plan(ScrollAxis::Vertical, 0, 960, 2.0, true),
+            Some((ScrollDirection::Up, 1, 20))
+        );
+        assert_eq!(compute_restore_pulses(900, 0), 6);
+        assert_eq!(compute_restore_pulses(20, 1), 2);
+        assert_eq!(compute_restore_pulses(0, 0), 0);
+    }
 }

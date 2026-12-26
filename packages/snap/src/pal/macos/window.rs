@@ -267,35 +267,6 @@ pub fn attach_fast_freeze_layer(
     })
 }
 
-/// 在单个无动画 `CATransaction` 内融合完成零拷贝冻结层挂接 + 前台置顶与焦点激活 (比两次独立 `CATransaction::flush` 省去 1 次 WindowServer 同步往返).
-pub fn attach_fast_freeze_and_activate_macos_overlay(
-    window: &Window,
-    capture: &CapturedCgDisplay,
-) -> bool {
-    if capture.cg_image.is_null() {
-        return false;
-    }
-    autoreleasepool(|_| {
-        if MainThreadMarker::new().is_none() {
-            return false;
-        }
-        let Some(ns_window) = ns_window_from_winit(window) else {
-            return false;
-        };
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
-        let attached = attach_fast_freeze_layer_in_txn(&ns_window, capture).is_ok();
-        ns_window.orderFrontRegardless();
-        // SAFETY: 位于主线程 `MainThreadMarker` 作用域内, 调用现代 macOS 14+ 激活接口.
-        unsafe { snap_activate_app_modern() };
-        ns_window.makeKeyAndOrderFront(None);
-        NSCursor::crosshairCursor().set();
-        CATransaction::commit();
-        CATransaction::flush();
-        attached
-    })
-}
-
 /// 在 Metal 渲染出首个交互帧后无缝摘除 `SnapFastFreezeLayer` 子层并立即释放其持有的 `CGImageRef`.
 pub fn detach_fast_freeze_layer(window: &Window) {
     autoreleasepool(|_| {

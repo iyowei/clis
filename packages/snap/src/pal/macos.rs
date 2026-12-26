@@ -34,16 +34,17 @@ impl Drop for CfGuard {
 pub use accessibility::ui_element_at_logical_pt;
 pub use capture::{
     CapturedCgDisplay, capture_isolated_window_macos, capture_macos_cg_displays,
-    capture_macos_cg_displays_below_window, capture_macos_rect_rgba_into,
+    capture_macos_cg_displays_below_window, capture_macos_cg_displays_excluding_self,
+    capture_macos_rect_rgba_into, capture_macos_rect_rgba_local_into,
     collect_visible_windows_macos, cursor_logical_position, list_display_summaries_macos,
-    query_macos_active_display_metas,
+    query_macos_active_display_metas, warmup_macos_sck_capture,
 };
 pub use clipboard::{
     check_clipboard_ready_macos, copy_image_to_clipboard_macos, copy_text_to_clipboard_macos,
     read_text_from_clipboard_macos,
 };
 pub use imaging::{
-    box_blur_rgba_in_place, downscale_rgba_accelerated, encode_fast_png_macos,
+    box_blur_rgba_in_place, clear_blur_scratch, downscale_rgba_accelerated, encode_fast_png_macos,
     install_macos_app_icon,
 };
 pub use tcc::{
@@ -55,11 +56,11 @@ pub use tcc::{
 };
 pub use window::{
     MacosAppNapGuard, MacosGlobalEscMonitor, activate_current_app_macos,
-    activate_macos_overlay_window, attach_fast_freeze_and_activate_macos_overlay,
-    attach_fast_freeze_layer, detach_fast_freeze_layer, enforce_macos_overlay_frame,
-    hide_macos_overlay_window, order_front_macos_overlay_without_activating,
-    prepare_macos_overlay_window, reset_macos_overlay_layer, restore_macos_overlay_frame,
-    reveal_macos_overlay_window, set_macos_overlay_ime_mode,
+    activate_macos_overlay_window, attach_fast_freeze_layer, detach_fast_freeze_layer,
+    enforce_macos_overlay_frame, hide_macos_overlay_window,
+    order_front_macos_overlay_without_activating, prepare_macos_overlay_window,
+    reset_macos_overlay_layer, restore_macos_overlay_frame, reveal_macos_overlay_window,
+    set_macos_overlay_ime_mode,
 };
 
 #[cfg(test)]

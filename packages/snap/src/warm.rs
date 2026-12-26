@@ -25,6 +25,8 @@ pub struct WarmTriggerRequest {
     pub tcc_host_path: Option<String>,
     pub exe_mtime_ns: u128,
     pub exe_len: u64,
+    #[serde(default)]
+    pub triggered_at_us: Option<u64>,
     pub shutdown: bool,
 }
 
@@ -48,6 +50,7 @@ impl WarmTriggerRequest {
             tcc_host_path: None,
             exe_mtime_ns,
             exe_len,
+            triggered_at_us: None,
             shutdown: true,
         }
     }
@@ -61,6 +64,453 @@ pub enum WarmTriggerResult {
     /// 热待机进程当前正处于活跃截图状态, 忽略本次重复触发 (绝不降级冷启动或打断当前截图).
     AlreadyActive,
     FallbackCold,
+}
+
+/// 经 `warm.sock` 代理抓取全显示器结果 (用于规避 macOS 27 `replayd` 同 inode 多进程 `SCScreenshotManager` 死锁/超时).
+#[cfg(target_os = "macos")]
+pub enum WarmDisplaysProxyResult {
+    Captured(crate::pal::CaptureResult),
+    Failed(crate::pal::CaptureError),
+    FallbackLocal,
+}
+
+/// 经 `warm.sock` 代理抓取局部矩形结果 (`scroll_macos.rs` 9Hz 长截图共享同一 ScreenCaptureKit 宿主连接).
+#[cfg(target_os = "macos")]
+pub enum WarmRectProxyResult {
+    Captured((u32, u32)),
+    Failed,
+    FallbackLocal,
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+const MAX_WARM_PROXY_HEADER_BYTES: usize = 256 * 1024;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+const MAX_PROXY_DIM_PX: u32 = 16_384;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+const MAX_PROXY_MONITORS: usize = 16;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+const MAX_PROXY_RECT_BYTES: usize = 128 * 1024 * 1024;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+const MAX_PROXY_TOTAL_BYTES: usize = 512 * 1024 * 1024;
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WarmOpPeek {
+    #[serde(default)]
+    op: Option<String>,
+    #[serde(default)]
+    exe_mtime_ns: u128,
+    #[serde(default)]
+    exe_len: u64,
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProxyCaptureDisplaysRequest {
+    op: String,
+    exe_mtime_ns: u128,
+    exe_len: u64,
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProxyCaptureRectRequest {
+    op: String,
+    exe_mtime_ns: u128,
+    exe_len: u64,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    exclude_pid: i32,
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireMonitorMeta {
+    display_id: u32,
+    name: String,
+    is_primary: bool,
+    is_builtin: bool,
+    safe_area_top_pt: f64,
+    physical_corner_radius_pt: f64,
+    origin_x: f64,
+    origin_y: f64,
+    width_logical: f64,
+    height_logical: f64,
+    scale_factor: f64,
+    width_px: u32,
+    height_px: u32,
+    rgba_len: usize,
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireWindowInfo {
+    id: u32,
+    pid: u32,
+    app_name: String,
+    title: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProxyDisplaysResponse {
+    ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    #[serde(default)]
+    primary_height_logical: f64,
+    #[serde(default)]
+    monitors: Vec<WireMonitorMeta>,
+    #[serde(default)]
+    windows: Vec<WireWindowInfo>,
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProxyRectResponse {
+    ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+    #[serde(default)]
+    rgba_len: usize,
+}
+
+#[cfg(target_os = "macos")]
+impl From<(&crate::coords::MonitorMeta, usize)> for WireMonitorMeta {
+    fn from((m, rgba_len): (&crate::coords::MonitorMeta, usize)) -> Self {
+        Self {
+            display_id: m.display_id,
+            name: m.name.clone(),
+            is_primary: m.is_primary,
+            is_builtin: m.is_builtin,
+            safe_area_top_pt: m.safe_area_top_pt,
+            physical_corner_radius_pt: m.physical_corner_radius_pt,
+            origin_x: m.origin_logical.x,
+            origin_y: m.origin_logical.y,
+            width_logical: m.width_logical,
+            height_logical: m.height_logical,
+            scale_factor: m.scale_factor,
+            width_px: m.width_px,
+            height_px: m.height_px,
+            rgba_len,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl From<&crate::coords::WindowInfo> for WireWindowInfo {
+    fn from(w: &crate::coords::WindowInfo) -> Self {
+        Self {
+            id: w.id,
+            pid: w.pid,
+            app_name: w.app_name.clone(),
+            title: w.title.clone(),
+            x: w.rect.x,
+            y: w.rect.y,
+            w: w.rect.w,
+            h: w.rect.h,
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn validate_proxy_frame_len(w: u32, h: u32, rgba_len: usize, cap: usize) -> bool {
+    if w == 0 || h == 0 || w > MAX_PROXY_DIM_PX || h > MAX_PROXY_DIM_PX {
+        return false;
+    }
+    let Some(expected) = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|px| px.checked_mul(4))
+    else {
+        return false;
+    };
+    expected == rgba_len && rgba_len <= cap
+}
+
+#[cfg(target_os = "macos")]
+fn wait_for_warm_lock_release(lock_path: &std::path::Path, max_wait: std::time::Duration) {
+    use std::os::fd::AsRawFd;
+    let deadline = std::time::Instant::now() + max_wait;
+    while std::time::Instant::now() < deadline {
+        let Ok(file) = open_warm_lock_file(lock_path) else {
+            return;
+        };
+        // SAFETY: `file.as_raw_fd()` 为有效描述符, 非阻塞锁探针确认旧 `_warm` 已退出并释放 `replayd` 连接.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc == 0 {
+            drop(file);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn write_json_line<T: Serialize>(stream: &mut std::os::unix::net::UnixStream, value: &T) -> bool {
+    use std::io::Write;
+    let Ok(mut line) = serde_json::to_string(value) else {
+        return false;
+    };
+    line.push('\n');
+    stream.write_all(line.as_bytes()).is_ok() && stream.flush().is_ok()
+}
+
+/// 尝试经由运行中的 `snap _warm` 代理执行全显示器 ScreenCaptureKit 抓屏.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn try_capture_displays_via_warm() -> WarmDisplaysProxyResult {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let sock_path = warm_socket_path();
+    let Ok(mut stream) = UnixStream::connect(&sock_path) else {
+        return WarmDisplaysProxyResult::FallbackLocal;
+    };
+    if !verify_peer_same_uid(&stream) {
+        return WarmDisplaysProxyResult::FallbackLocal;
+    }
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(5000)));
+
+    let (exe_mtime_ns, exe_len) = current_exe_fingerprint();
+    let req = ProxyCaptureDisplaysRequest {
+        op: "capture_displays".to_string(),
+        exe_mtime_ns,
+        exe_len,
+    };
+    let Ok(mut line) = serde_json::to_string(&req) else {
+        return WarmDisplaysProxyResult::FallbackLocal;
+    };
+    line.push('\n');
+    if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
+        return WarmDisplaysProxyResult::FallbackLocal;
+    }
+
+    let mut reader = BufReader::new(stream);
+    let mut header_line = String::new();
+    let read_res = reader
+        .by_ref()
+        .take((MAX_WARM_PROXY_HEADER_BYTES as u64).saturating_add(1))
+        .read_line(&mut header_line);
+    let Ok(n) = read_res else {
+        return WarmDisplaysProxyResult::Failed(crate::pal::CaptureError {
+            kind: crate::pal::CaptureErrorKind::CaptureFailed,
+            message: "warm capture proxy timed out waiting for display frame".to_string(),
+        });
+    };
+    if n == 0 || n > MAX_WARM_PROXY_HEADER_BYTES || !header_line.ends_with('\n') {
+        return WarmDisplaysProxyResult::FallbackLocal;
+    }
+    let Ok(resp) = serde_json::from_str::<ProxyDisplaysResponse>(header_line.trim()) else {
+        return WarmDisplaysProxyResult::FallbackLocal;
+    };
+    if !resp.ok {
+        return match resp.code.as_deref() {
+            Some("STALE") => {
+                wait_for_warm_lock_release(&warm_lock_path(), Duration::from_millis(1000));
+                WarmDisplaysProxyResult::FallbackLocal
+            }
+            Some("BUSY") => WarmDisplaysProxyResult::FallbackLocal,
+            Some("PERMISSION_DENIED") => {
+                WarmDisplaysProxyResult::Failed(crate::pal::CaptureError {
+                    kind: crate::pal::CaptureErrorKind::PermissionDenied,
+                    message: resp
+                        .message
+                        .unwrap_or_else(|| "Screen Recording permission is required".to_string()),
+                })
+            }
+            _ => WarmDisplaysProxyResult::Failed(crate::pal::CaptureError {
+                kind: crate::pal::CaptureErrorKind::CaptureFailed,
+                message: resp.message.unwrap_or_else(|| {
+                    "ScreenCaptureKit capture failed for active displays".to_string()
+                }),
+            }),
+        };
+    }
+    if resp.monitors.is_empty() || resp.monitors.len() > MAX_PROXY_MONITORS {
+        return WarmDisplaysProxyResult::Failed(crate::pal::CaptureError {
+            kind: crate::pal::CaptureErrorKind::CaptureFailed,
+            message: "invalid monitor count from warm capture proxy".to_string(),
+        });
+    }
+
+    let mut total_bytes = 0_usize;
+    let mut monitors = Vec::with_capacity(resp.monitors.len());
+    for wm in resp.monitors {
+        if !validate_proxy_frame_len(
+            wm.width_px,
+            wm.height_px,
+            wm.rgba_len,
+            MAX_PROXY_TOTAL_BYTES,
+        ) {
+            return WarmDisplaysProxyResult::Failed(crate::pal::CaptureError {
+                kind: crate::pal::CaptureErrorKind::CaptureFailed,
+                message: "invalid monitor frame dimensions from warm capture proxy".to_string(),
+            });
+        }
+        let Some(next_total) = total_bytes.checked_add(wm.rgba_len) else {
+            return WarmDisplaysProxyResult::Failed(crate::pal::CaptureError {
+                kind: crate::pal::CaptureErrorKind::CaptureFailed,
+                message: "warm capture proxy frame payload overflow".to_string(),
+            });
+        };
+        if next_total > MAX_PROXY_TOTAL_BYTES {
+            return WarmDisplaysProxyResult::Failed(crate::pal::CaptureError {
+                kind: crate::pal::CaptureErrorKind::CaptureFailed,
+                message: "warm capture proxy frame payload exceeded cap".to_string(),
+            });
+        }
+        total_bytes = next_total;
+
+        let mut rgba = vec![0_u8; wm.rgba_len];
+        if reader.read_exact(&mut rgba).is_err() {
+            return WarmDisplaysProxyResult::Failed(crate::pal::CaptureError {
+                kind: crate::pal::CaptureErrorKind::CaptureFailed,
+                message: "truncated pixel payload from warm capture proxy".to_string(),
+            });
+        }
+        monitors.push(crate::pal::MonitorSnapshot {
+            meta: crate::coords::MonitorMeta {
+                display_id: wm.display_id,
+                name: wm.name,
+                is_primary: wm.is_primary,
+                is_builtin: wm.is_builtin,
+                safe_area_top_pt: wm.safe_area_top_pt,
+                physical_corner_radius_pt: wm.physical_corner_radius_pt,
+                origin_logical: crate::coords::LogicalPt {
+                    x: wm.origin_x,
+                    y: wm.origin_y,
+                },
+                width_logical: wm.width_logical,
+                height_logical: wm.height_logical,
+                scale_factor: wm.scale_factor,
+                width_px: wm.width_px,
+                height_px: wm.height_px,
+            },
+            rgba,
+        });
+    }
+
+    let windows = resp
+        .windows
+        .into_iter()
+        .map(|w| crate::coords::WindowInfo {
+            id: w.id,
+            pid: w.pid,
+            app_name: w.app_name,
+            title: w.title,
+            rect: crate::coords::LogicalRect {
+                x: w.x,
+                y: w.y,
+                w: w.w,
+                h: w.h,
+            },
+        })
+        .collect();
+
+    WarmDisplaysProxyResult::Captured(crate::pal::CaptureResult {
+        monitors,
+        windows,
+        primary_height_logical: resp.primary_height_logical.max(1.0),
+    })
+}
+
+/// 尝试经由运行中的 `snap _warm` 代理执行局部矩形抓屏 (供 `scroll_macos.rs` 9Hz 长截图使用).
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn try_capture_rect_via_warm(
+    rect: crate::coords::LogicalRect,
+    exclude_pid: i32,
+    dst: &mut Vec<u8>,
+) -> WarmRectProxyResult {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let sock_path = warm_socket_path();
+    let Ok(mut stream) = UnixStream::connect(&sock_path) else {
+        return WarmRectProxyResult::FallbackLocal;
+    };
+    if !verify_peer_same_uid(&stream) {
+        return WarmRectProxyResult::FallbackLocal;
+    }
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(4000)));
+
+    let (exe_mtime_ns, exe_len) = current_exe_fingerprint();
+    let req = ProxyCaptureRectRequest {
+        op: "capture_rect".to_string(),
+        exe_mtime_ns,
+        exe_len,
+        x: rect.x,
+        y: rect.y,
+        w: rect.w,
+        h: rect.h,
+        exclude_pid,
+    };
+    let Ok(mut line) = serde_json::to_string(&req) else {
+        return WarmRectProxyResult::FallbackLocal;
+    };
+    line.push('\n');
+    if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
+        return WarmRectProxyResult::FallbackLocal;
+    }
+
+    let mut reader = BufReader::new(stream);
+    let mut header_line = String::new();
+    let Ok(n) = reader
+        .by_ref()
+        .take((MAX_WARM_ACK_BYTES as u64).saturating_add(1))
+        .read_line(&mut header_line)
+    else {
+        return WarmRectProxyResult::Failed;
+    };
+    if n == 0 || n > MAX_WARM_ACK_BYTES || !header_line.ends_with('\n') {
+        return WarmRectProxyResult::FallbackLocal;
+    }
+    let Ok(resp) = serde_json::from_str::<ProxyRectResponse>(header_line.trim()) else {
+        return WarmRectProxyResult::FallbackLocal;
+    };
+    if !resp.ok {
+        return match resp.code.as_deref() {
+            Some("STALE") => {
+                wait_for_warm_lock_release(&warm_lock_path(), Duration::from_millis(1000));
+                WarmRectProxyResult::FallbackLocal
+            }
+            Some("BUSY") => WarmRectProxyResult::FallbackLocal,
+            _ => WarmRectProxyResult::Failed,
+        };
+    }
+    if !validate_proxy_frame_len(resp.width, resp.height, resp.rgba_len, MAX_PROXY_RECT_BYTES) {
+        return WarmRectProxyResult::Failed;
+    }
+    if dst.len() != resp.rgba_len {
+        dst.resize(resp.rgba_len, 0);
+    }
+    if reader.read_exact(dst).is_err() {
+        return WarmRectProxyResult::Failed;
+    }
+    WarmRectProxyResult::Captured((resp.width, resp.height))
 }
 
 /// 热待机服务端事件循环接收到的控制指令.
@@ -333,6 +783,10 @@ where
             let idle_limit =
                 (effective_idle_secs > 0).then(|| Duration::from_secs(effective_idle_secs));
             let mut last_activity = Instant::now();
+            #[cfg(target_os = "macos")]
+            let mut scroll_scratch: Vec<u8> = Vec::new();
+            #[cfg(target_os = "macos")]
+            let mut last_rect_capture: Option<Instant> = None;
 
             loop {
                 let mut pfd = libc::pollfd {
@@ -351,6 +805,12 @@ where
                 }
 
                 if poll_rc == 0 {
+                    #[cfg(target_os = "macos")]
+                    if last_rect_capture.is_some_and(|t| t.elapsed() >= Duration::from_secs(2)) {
+                        scroll_scratch = Vec::new();
+                        last_rect_capture = None;
+                        crate::overlay::trim_warm_idle_heap();
+                    }
                     if let Some(limit) = idle_limit
                         && last_activity.elapsed() >= limit
                     {
@@ -374,7 +834,62 @@ where
                                 let _ = stream.flush();
                                 continue;
                             };
-                            let Ok(req) = serde_json::from_str::<WarmTriggerRequest>(line.trim())
+                            let trimmed = line.trim();
+
+                            if let Ok(peek) = serde_json::from_str::<WarmOpPeek>(trimmed)
+                                && let Some(op) = peek.op.as_deref()
+                            {
+                                let fp_mismatch = expected_fingerprint != (0, 0)
+                                    && (peek.exe_mtime_ns, peek.exe_len) != (0, 0)
+                                    && (peek.exe_mtime_ns, peek.exe_len) != expected_fingerprint;
+                                if fp_mismatch {
+                                    if session_active.load(Ordering::Acquire) {
+                                        let _ =
+                                            stream.write_all(b"{\"ok\":false,\"code\":\"BUSY\"}\n");
+                                        let _ = stream.flush();
+                                        continue;
+                                    }
+                                    let _ =
+                                        stream.write_all(b"{\"ok\":false,\"code\":\"STALE\"}\n");
+                                    let _ = stream.flush();
+                                    on_event(WarmServerCommand::Shutdown);
+                                    let _ = std::fs::remove_file(&sock_path);
+                                    return;
+                                }
+                                last_activity = Instant::now();
+                                #[cfg(target_os = "macos")]
+                                {
+                                    let _ =
+                                        stream.set_write_timeout(Some(Duration::from_millis(5000)));
+                                    match op {
+                                        "capture_displays" => {
+                                            handle_proxy_capture_displays(&mut stream);
+                                            continue;
+                                        }
+                                        "capture_rect" => {
+                                            if let Ok(req) =
+                                                serde_json::from_str::<ProxyCaptureRectRequest>(
+                                                    trimmed,
+                                                )
+                                            {
+                                                handle_proxy_capture_rect(
+                                                    &mut stream,
+                                                    &req,
+                                                    &mut scroll_scratch,
+                                                );
+                                                last_rect_capture = Some(Instant::now());
+                                                continue;
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                let _ = stream.write_all(b"{\"ok\":false,\"code\":\"INVALID\"}\n");
+                                let _ = stream.flush();
+                                continue;
+                            }
+
+                            let Ok(req) = serde_json::from_str::<WarmTriggerRequest>(trimmed)
                             else {
                                 let _ = stream.write_all(b"ERR\n");
                                 let _ = stream.flush();
@@ -428,6 +943,166 @@ where
         .map_err(|e| format!("failed to spawn warm ipc thread: {e}"))?;
 
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn handle_proxy_capture_displays(stream: &mut std::os::unix::net::UnixStream) {
+    use std::io::Write;
+    objc2::rc::autoreleasepool(|_| {
+        let cap_res = crate::pal::macos::capture_macos_cg_displays_excluding_self();
+        match cap_res {
+            Ok(captured) => {
+                let primary_height_logical = captured
+                    .iter()
+                    .find(|c| c.meta.is_primary)
+                    .or_else(|| captured.first())
+                    .map_or(1.0, |c| c.meta.height_logical.max(1.0));
+                let mut monitors = Vec::with_capacity(captured.len());
+                for cap in &captured {
+                    let Some((pw, ph)) = cap.cg_pixel_dims() else {
+                        let resp = ProxyDisplaysResponse {
+                            ok: false,
+                            code: Some("CAPTURE_FAILED".to_string()),
+                            message: Some("invalid captured CGImage dimensions".to_string()),
+                            primary_height_logical: 1.0,
+                            monitors: Vec::new(),
+                            windows: Vec::new(),
+                        };
+                        let _ = write_json_line(stream, &resp);
+                        return;
+                    };
+                    let mut meta = cap.meta.clone();
+                    meta.width_px = pw;
+                    meta.height_px = ph;
+                    let Some(rgba_len) = (pw as usize)
+                        .checked_mul(ph as usize)
+                        .and_then(|px| px.checked_mul(4))
+                    else {
+                        let resp = ProxyDisplaysResponse {
+                            ok: false,
+                            code: Some("CAPTURE_FAILED".to_string()),
+                            message: Some("captured frame size overflow".to_string()),
+                            primary_height_logical: 1.0,
+                            monitors: Vec::new(),
+                            windows: Vec::new(),
+                        };
+                        let _ = write_json_line(stream, &resp);
+                        return;
+                    };
+                    monitors.push(WireMonitorMeta::from((&meta, rgba_len)));
+                }
+                let windows: Vec<WireWindowInfo> = crate::pal::collect_visible_windows()
+                    .iter()
+                    .map(WireWindowInfo::from)
+                    .collect();
+                let resp = ProxyDisplaysResponse {
+                    ok: true,
+                    code: None,
+                    message: None,
+                    primary_height_logical,
+                    monitors,
+                    windows,
+                };
+                if !write_json_line(stream, &resp) {
+                    return;
+                }
+                for cap in &captured {
+                    if cap.write_rgba_u8_to(stream).is_err() {
+                        return;
+                    }
+                }
+                let _ = stream.flush();
+            }
+            Err(msg) => {
+                let code = if !crate::pal::has_screen_recording_permission() {
+                    let _ = crate::pal::request_screen_recording_permission();
+                    "PERMISSION_DENIED"
+                } else {
+                    "CAPTURE_FAILED"
+                };
+                let resp = ProxyDisplaysResponse {
+                    ok: false,
+                    code: Some(code.to_string()),
+                    message: Some(msg),
+                    primary_height_logical: 1.0,
+                    monitors: Vec::new(),
+                    windows: Vec::new(),
+                };
+                let _ = write_json_line(stream, &resp);
+            }
+        }
+    });
+    crate::overlay::trim_warm_idle_heap();
+}
+
+#[cfg(target_os = "macos")]
+fn handle_proxy_capture_rect(
+    stream: &mut std::os::unix::net::UnixStream,
+    req: &ProxyCaptureRectRequest,
+    scratch: &mut Vec<u8>,
+) {
+    use std::io::Write;
+    objc2::rc::autoreleasepool(|_| {
+        if !req.x.is_finite()
+            || !req.y.is_finite()
+            || !req.w.is_finite()
+            || !req.h.is_finite()
+            || req.w < 1.0
+            || req.h < 1.0
+            || req.w > f64::from(MAX_PROXY_DIM_PX)
+            || req.h > f64::from(MAX_PROXY_DIM_PX)
+        {
+            let resp = ProxyRectResponse {
+                ok: false,
+                code: Some("INVALID".to_string()),
+                width: 0,
+                height: 0,
+                rgba_len: 0,
+            };
+            let _ = write_json_line(stream, &resp);
+            return;
+        }
+        let rect = crate::coords::LogicalRect {
+            x: req.x,
+            y: req.y,
+            w: req.w,
+            h: req.h,
+        };
+        let Some((w, h)) =
+            crate::pal::macos::capture_macos_rect_rgba_local_into(rect, req.exclude_pid, scratch)
+        else {
+            let resp = ProxyRectResponse {
+                ok: false,
+                code: Some("CAPTURE_FAILED".to_string()),
+                width: 0,
+                height: 0,
+                rgba_len: 0,
+            };
+            let _ = write_json_line(stream, &resp);
+            return;
+        };
+        if !validate_proxy_frame_len(w, h, scratch.len(), MAX_PROXY_RECT_BYTES) {
+            let resp = ProxyRectResponse {
+                ok: false,
+                code: Some("INVALID".to_string()),
+                width: 0,
+                height: 0,
+                rgba_len: 0,
+            };
+            let _ = write_json_line(stream, &resp);
+            return;
+        }
+        let resp = ProxyRectResponse {
+            ok: true,
+            code: None,
+            width: w,
+            height: h,
+            rgba_len: scratch.len(),
+        };
+        if write_json_line(stream, &resp) && stream.write_all(scratch).is_ok() {
+            let _ = stream.flush();
+        }
+    });
 }
 
 /// 启动热待机 Unix Socket 监听线程 (0% 空闲 CPU, 超过空闲 TTL 或检测到二进制指纹变更时自动退出).
@@ -506,6 +1181,7 @@ mod tests {
             tcc_host_path: Some("/Applications/Ghostty.app".to_string()),
             exe_mtime_ns: fp.0,
             exe_len: fp.1,
+            triggered_at_us: Some(1_700_000_000_000_000),
             shutdown: false,
         };
         assert_eq!(
@@ -577,6 +1253,7 @@ mod tests {
             tcc_host_path: None,
             exe_mtime_ns: 999,
             exe_len: 888,
+            triggered_at_us: None,
             shutdown: false,
         };
         assert_eq!(
@@ -677,6 +1354,70 @@ mod tests {
             .expect("listener stayed alive after oversized payload");
         assert!(matches!(ev, WarmServerCommand::Shutdown));
 
+        let _ = std::fs::remove_file(&sock);
+        let _ = std::fs::remove_file(&lock);
+    }
+
+    #[test]
+    fn proxy_payload_bounds_and_stale_op_rejection_work() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+
+        assert!(validate_proxy_frame_len(
+            200,
+            100,
+            200 * 100 * 4,
+            MAX_PROXY_RECT_BYTES
+        ));
+        assert!(!validate_proxy_frame_len(0, 100, 0, MAX_PROXY_RECT_BYTES));
+        assert!(!validate_proxy_frame_len(
+            200,
+            100,
+            123,
+            MAX_PROXY_RECT_BYTES
+        ));
+        assert!(!validate_proxy_frame_len(
+            MAX_PROXY_DIM_PX + 1,
+            10,
+            (MAX_PROXY_DIM_PX as usize + 1) * 40,
+            MAX_PROXY_TOTAL_BYTES
+        ));
+
+        let (sock, lock) = unique_test_paths("proxy-stale");
+        let (tx, rx) = mpsc::channel();
+        start_warm_listener_at(
+            sock.clone(),
+            lock.clone(),
+            60,
+            (100_u128, 2048_u64),
+            Arc::new(AtomicBool::new(false)),
+            move |cmd| {
+                let _ = tx.send(cmd);
+            },
+        )
+        .expect("start listener");
+
+        let mut client = UnixStream::connect(&sock).expect("connect");
+        let _ = client.set_read_timeout(Some(Duration::from_millis(500)));
+        let req = ProxyCaptureDisplaysRequest {
+            op: "capture_displays".to_string(),
+            exe_mtime_ns: 999,
+            exe_len: 4096,
+        };
+        let mut line = serde_json::to_string(&req).expect("serialize");
+        line.push('\n');
+        client.write_all(line.as_bytes()).expect("write");
+        client.flush().expect("flush");
+        let ack = read_bounded_line(&client, MAX_WARM_ACK_BYTES).expect("read ack");
+        let parsed: ProxyDisplaysResponse =
+            serde_json::from_str(ack.trim()).expect("parse proxy ack");
+        assert!(!parsed.ok);
+        assert_eq!(parsed.code.as_deref(), Some("STALE"));
+
+        let ev = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("stale proxy should shut down listener");
+        assert!(matches!(ev, WarmServerCommand::Shutdown));
         let _ = std::fs::remove_file(&sock);
         let _ = std::fs::remove_file(&lock);
     }

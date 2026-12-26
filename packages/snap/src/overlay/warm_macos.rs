@@ -13,7 +13,7 @@ unsafe extern "C" {
     fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
 }
 
-fn trim_macos_idle_heap() {
+pub(crate) fn trim_macos_idle_heap() {
     // SAFETY: 按 Apple libmalloc 规范传 `zone = null_mut(), goal = 0` 通知全部 malloc zone 将空闲页立即归还给 OS.
     unsafe {
         let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
@@ -36,23 +36,30 @@ fn schedule_delayed_idle_heap_trim() {
         });
 }
 
+struct PrepSyncState {
+    waiting: bool,
+    result: Option<Result<Box<PrepReadyPayload>, ()>>,
+}
+
+struct PrepReadyPayload {
+    generation: u64,
+    lock: Option<SingleInstanceLock>,
+    session: RuntimeSessionConfig,
+    source: InteractiveSessionSource,
+    locale: Locale,
+    output_path: Option<PathBuf>,
+    monitors_argb: Vec<(MonitorMeta, crate::compositor::PixelU32Buffer)>,
+    windows: Vec<WindowInfo>,
+    primary_height_logical: f64,
+    prep_ms: u64,
+    prep_sent_at: Instant,
+}
+
 enum WarmEvent {
     Command(WarmServerCommand),
     GlobalEscape,
-    PrepReady {
-        generation: u64,
-        lock: Option<SingleInstanceLock>,
-        session: RuntimeSessionConfig,
-        source: InteractiveSessionSource,
-        locale: Locale,
-        output_path: Option<PathBuf>,
-        monitors_argb: Vec<(MonitorMeta, crate::compositor::PixelU32Buffer)>,
-        windows: Vec<WindowInfo>,
-        primary_height_logical: f64,
-    },
-    PrepFailed {
-        generation: u64,
-    },
+    PrepReady(Box<PrepReadyPayload>),
+    PrepFailed { generation: u64 },
 }
 
 struct WarmWindowSlot {
@@ -65,11 +72,24 @@ struct WarmWindowSlot {
 
 struct PendingWarmSession {
     generation: u64,
+    trigger_started_at: Instant,
+    ipc_ms: Option<u64>,
+    capture_ms: u64,
+    freeze_ms: u64,
     focus_idx: usize,
     cursor_logical: Option<LogicalPt>,
     last_cursor: Option<(WindowId, f64, f64)>,
     tcc_host_app: Option<String>,
     tcc_host_path: Option<String>,
+}
+
+fn compute_ipc_ms(triggered_at_us: Option<u64>) -> Option<u64> {
+    let sent_us = triggered_at_us?;
+    let delta_us = crate::telemetry::unix_timestamp_us().checked_sub(sent_us)?;
+    if delta_us > 60_000_000 {
+        return None;
+    }
+    Some(delta_us / 1000)
 }
 
 struct WarmStandbyApp {
@@ -239,6 +259,8 @@ impl WarmStandbyApp {
         let _ = self.pending.take();
         self.session_active.store(false, Ordering::Release);
         TextEngine::global().clear_dynamic_cache();
+        pal::macos::clear_blur_scratch();
+        crate::telemetry::flush();
         schedule_delayed_idle_heap_trim();
         self.active_tcc_host = (None, None);
     }
@@ -295,6 +317,8 @@ impl WarmStandbyApp {
         drop(app);
         self.session_active.store(false, Ordering::Release);
         TextEngine::global().clear_dynamic_cache();
+        pal::macos::clear_blur_scratch();
+        crate::telemetry::flush();
         schedule_delayed_idle_heap_trim();
         self.active_tcc_host = (None, None);
 
@@ -315,6 +339,8 @@ impl WarmStandbyApp {
         if self.active.is_some() || self.pending.is_some() {
             return;
         }
+        let trigger_started_at = Instant::now();
+        let ipc_ms = compute_ipc_ms(req.triggered_at_us);
         // 取消任何排队中的延迟空闲堆释放, 避免在活跃抓屏期执行 malloc_zone_pressure_relief
         IDLE_TRIM_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.session_active.store(true, Ordering::Release);
@@ -328,8 +354,9 @@ impl WarmStandbyApp {
         }
 
         // Phase 1 (极速 <=16ms 响应): 先无激活置前轻量 42% 暗幕底板 (不打断前台 App 焦点, 避免 hidesOnDeactivate 浮窗在抓屏前消失),
-        // 紧接着原子完成下方抓屏 + `collect_window_rects_only` (~0.7ms), 挂接冻结层后再激活键盘焦点, 兼顾极速显露与窗口吸附 100% 同步!
-        let (captures, windows, primary_h, cursor_logical, focus_idx) =
+        // 抓屏完成后立即并行启动 `snap-warm-prep` (含窗口枚举、锁、配置与 ARGB 拷贝) 与无激活冻结层挂接,
+        // 避免提前调用 `NSApp.activate()` 引发 16-25ms 的 winit 主循环排队等待, 最后在 Metal 首帧就绪后仅激活一次.
+        let (captures, primary_h, mut cursor_logical, mut focus_idx, capture_ms, pre_matched) =
             if !self.warm_windows.is_empty() {
                 let cursor_logical = pal::cursor_logical_position(self.primary_height_logical);
                 let mut pre_focus = 0_usize;
@@ -366,6 +393,7 @@ impl WarmStandbyApp {
                     }
                 }
 
+                let cap_started = Instant::now();
                 let Ok(captures) = pal::macos::capture_macos_cg_displays_below_window(
                     &self.warm_windows[pre_focus].window,
                 ) else {
@@ -376,8 +404,8 @@ impl WarmStandbyApp {
                     self.deactivate_session();
                     return;
                 }
-                let metas: Vec<MonitorMeta> = captures.iter().map(|c| c.meta.clone()).collect();
-                let windows = pal::collect_window_rects_only(&metas);
+                let capture_ms =
+                    u64::try_from(cap_started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let primary_h = captures
                     .iter()
                     .find(|c| c.meta.is_primary)
@@ -386,53 +414,17 @@ impl WarmStandbyApp {
                         |c| c.meta.height_logical,
                     )
                     .max(1.0);
-                if self.windows_match_captures(&captures) {
-                    self.primary_height_logical = primary_h;
-                    for (i, (slot, cap)) in self.warm_windows.iter().zip(&captures).enumerate() {
-                        if i != pre_focus {
-                            let _ = pal::macos::attach_fast_freeze_layer(&slot.window, cap);
-                        }
-                    }
-                    if let (Some(focus_slot), Some(focus_cap)) =
-                        (self.warm_windows.get(pre_focus), captures.get(pre_focus))
-                    {
-                        let _ = pal::macos::attach_fast_freeze_and_activate_macos_overlay(
-                            &focus_slot.window,
-                            focus_cap,
-                        );
-                    }
-                    (captures, windows, primary_h, cursor_logical, pre_focus)
-                } else {
-                    if !self.ensure_warm_windows(event_loop, &captures, primary_h) {
-                        self.deactivate_session();
-                        return;
-                    }
-                    let cursor_logical = pal::cursor_logical_position(primary_h);
-                    let mut focus_idx = 0_usize;
-                    for (i, cap) in captures.iter().enumerate() {
-                        if let Some(pt) = cursor_logical
-                            && cap.meta.logical_rect().contains(pt)
-                        {
-                            focus_idx = i;
-                        } else if cap.meta.is_primary && cursor_logical.is_none() {
-                            focus_idx = i;
-                        }
-                    }
-                    for (i, (slot, cap)) in self.warm_windows.iter().zip(&captures).enumerate() {
-                        slot.window.set_cursor(CursorIcon::Crosshair);
-                        pal::macos::restore_macos_overlay_frame(
-                            &slot.window,
-                            slot.display_id,
-                            slot.rect,
-                            self.primary_height_logical,
-                            slot.scale,
-                        );
-                        let _ = pal::macos::attach_fast_freeze_layer(&slot.window, cap);
-                        pal::macos::reveal_macos_overlay_window(&slot.window, i == focus_idx);
-                    }
-                    (captures, windows, primary_h, cursor_logical, focus_idx)
-                }
+                let matched = self.windows_match_captures(&captures);
+                (
+                    captures,
+                    primary_h,
+                    cursor_logical,
+                    pre_focus,
+                    capture_ms,
+                    matched,
+                )
             } else {
+                let cap_started = Instant::now();
                 let Ok(captures) = pal::macos::capture_macos_cg_displays() else {
                     self.deactivate_session();
                     return;
@@ -441,8 +433,8 @@ impl WarmStandbyApp {
                     self.deactivate_session();
                     return;
                 }
-                let metas: Vec<MonitorMeta> = captures.iter().map(|c| c.meta.clone()).collect();
-                let windows = pal::collect_window_rects_only(&metas);
+                let capture_ms =
+                    u64::try_from(cap_started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let primary_h = captures
                     .iter()
                     .find(|c| c.meta.is_primary)
@@ -451,53 +443,54 @@ impl WarmStandbyApp {
                         |c| c.meta.height_logical,
                     )
                     .max(1.0);
-                if !self.ensure_warm_windows(event_loop, &captures, primary_h) {
-                    self.deactivate_session();
-                    return;
-                }
-                let cursor_logical = pal::cursor_logical_position(primary_h);
-                let mut focus_idx = 0_usize;
-                for (i, cap) in captures.iter().enumerate() {
-                    if let Some(pt) = cursor_logical
-                        && cap.meta.logical_rect().contains(pt)
-                    {
-                        focus_idx = i;
-                    } else if cap.meta.is_primary && cursor_logical.is_none() {
-                        focus_idx = i;
-                    }
-                }
-                for (i, (slot, cap)) in self.warm_windows.iter().zip(&captures).enumerate() {
-                    slot.window.set_cursor(CursorIcon::Crosshair);
-                    pal::macos::restore_macos_overlay_frame(
-                        &slot.window,
-                        slot.display_id,
-                        slot.rect,
-                        self.primary_height_logical,
-                        slot.scale,
-                    );
-                    let _ = pal::macos::attach_fast_freeze_layer(&slot.window, cap);
-                    pal::macos::reveal_macos_overlay_window(&slot.window, i == focus_idx);
-                }
-                (captures, windows, primary_h, cursor_logical, focus_idx)
+                (captures, primary_h, None, 0, capture_ms, false)
             };
 
-        self.pending = Some(PendingWarmSession {
-            generation,
-            focus_idx,
-            cursor_logical,
-            last_cursor: None,
-            tcc_host_app: req.tcc_host_app.clone(),
-            tcc_host_path: req.tcc_host_path.clone(),
-        });
+        let metas: Vec<MonitorMeta> = captures.iter().map(|c| c.meta.clone()).collect();
+        let captures = Arc::new(captures);
+        let tcc_host_app = req.tcc_host_app.clone();
+        let tcc_host_path = req.tcc_host_path.clone();
+        let prep_sync = Arc::new((
+            std::sync::Mutex::new(PrepSyncState {
+                waiting: true,
+                result: None,
+            }),
+            std::sync::Condvar::new(),
+        ));
 
-        // 首帧与窗口栈已原子冻结上屏: 后台线程异步获取单实例锁、解析配置与单遍 BGRA 拷贝
+        // 抓屏刚完成即刻起线程并行处理窗口枚举、单实例锁、配置解析与单遍 BGRA -> ARGB 拷贝
         let proxy = self.proxy.clone();
+        let worker_captures = Arc::clone(&captures);
+        let worker_sync = Arc::clone(&prep_sync);
         let _ = std::thread::Builder::new()
             .name("snap-warm-prep".to_string())
             .spawn(move || {
+                let prep_started = Instant::now();
+                let finish_prep = |res: Result<Box<PrepReadyPayload>, ()>| {
+                    let (lock, cvar) = &*worker_sync;
+                    let mut guard = lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if guard.waiting {
+                        guard.result = Some(res);
+                        cvar.notify_one();
+                        drop(guard);
+                        return;
+                    }
+                    drop(guard);
+                    match res {
+                        Ok(payload) => {
+                            let _ = proxy.send_event(WarmEvent::PrepReady(payload));
+                        }
+                        Err(()) => {
+                            let _ = proxy.send_event(WarmEvent::PrepFailed { generation });
+                        }
+                    }
+                };
+
                 autoreleasepool(|_| {
                     let Some(lock) = SingleInstanceLock::try_acquire().ok().flatten() else {
-                        let _ = proxy.send_event(WarmEvent::PrepFailed { generation });
+                        finish_prep(Err(()));
                         return;
                     };
                     let lock = Some(lock);
@@ -507,7 +500,9 @@ impl WarmStandbyApp {
                         .name("snap-preload".to_string())
                         .spawn(move || TextEngine::preload_for_locale(locale));
 
+                    let windows = pal::collect_window_rects_only(&metas);
                     let cfg = load_config();
+                    crate::telemetry::set_local_perf_enabled(cfg.record_perf_metrics);
                     let mut session = match RuntimeSessionConfig::resolve(
                         &cfg,
                         req.preset.as_deref(),
@@ -516,7 +511,7 @@ impl WarmStandbyApp {
                     ) {
                         Ok(s) => s,
                         Err(_) => {
-                            let _ = proxy.send_event(WarmEvent::PrepFailed { generation });
+                            finish_prep(Err(()));
                             return;
                         }
                     };
@@ -540,11 +535,11 @@ impl WarmStandbyApp {
                         lang_override,
                     };
 
-                    let expected_count = captures.len();
+                    let expected_count = worker_captures.len();
                     let monitors_argb: Vec<(MonitorMeta, crate::compositor::PixelU32Buffer)> =
                         std::thread::scope(|scope| {
-                            let cap_handles: Vec<_> = captures
-                                .into_iter()
+                            let cap_handles: Vec<_> = worker_captures
+                                .iter()
                                 .map(|cap| {
                                     scope.spawn(
                                         move || -> Option<(MonitorMeta, crate::compositor::PixelU32Buffer)> {
@@ -567,11 +562,14 @@ impl WarmStandbyApp {
                         });
 
                     if monitors_argb.len() != expected_count {
-                        let _ = proxy.send_event(WarmEvent::PrepFailed { generation });
+                        finish_prep(Err(()));
                         return;
                     }
 
-                    let _ = proxy.send_event(WarmEvent::PrepReady {
+                    let prep_ms =
+                        u64::try_from(prep_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let prep_sent_at = Instant::now();
+                    finish_prep(Ok(Box::new(PrepReadyPayload {
                         generation,
                         lock,
                         session,
@@ -581,9 +579,114 @@ impl WarmStandbyApp {
                         monitors_argb,
                         windows,
                         primary_height_logical: primary_h,
-                    });
+                        prep_ms,
+                        prep_sent_at,
+                    })));
                 });
             });
+
+        // 主线程并行挂接无激活冻结层, 不调用 `NSApp.activate()`, 避免阻塞 winit 事件队列
+        let freeze_started = Instant::now();
+        if pre_matched {
+            self.primary_height_logical = primary_h;
+            for (slot, cap) in self.warm_windows.iter().zip(captures.iter()) {
+                let _ = pal::macos::attach_fast_freeze_layer(&slot.window, cap);
+            }
+        } else {
+            if !self.ensure_warm_windows(event_loop, &captures, primary_h) {
+                let (lock, _) = &*prep_sync;
+                lock.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .waiting = false;
+                self.deactivate_session();
+                return;
+            }
+            cursor_logical = pal::cursor_logical_position(primary_h);
+            focus_idx = 0;
+            for (i, cap) in captures.iter().enumerate() {
+                if let Some(pt) = cursor_logical
+                    && cap.meta.logical_rect().contains(pt)
+                {
+                    focus_idx = i;
+                } else if cap.meta.is_primary && cursor_logical.is_none() {
+                    focus_idx = i;
+                }
+            }
+            for (slot, cap) in self.warm_windows.iter().zip(captures.iter()) {
+                slot.window.set_cursor(CursorIcon::Crosshair);
+                pal::macos::restore_macos_overlay_frame(
+                    &slot.window,
+                    slot.display_id,
+                    slot.rect,
+                    self.primary_height_logical,
+                    slot.scale,
+                );
+                let _ = pal::macos::attach_fast_freeze_layer(&slot.window, cap);
+                pal::macos::reveal_macos_overlay_window(&slot.window, false);
+            }
+        }
+        let freeze_ms = u64::try_from(freeze_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        self.pending = Some(PendingWarmSession {
+            generation,
+            trigger_started_at,
+            ipc_ms,
+            capture_ms,
+            freeze_ms,
+            focus_idx,
+            cursor_logical,
+            last_cursor: None,
+            tcc_host_app,
+            tcc_host_path,
+        });
+
+        // 同步等待最多 80ms 直收结果 (正常 ~2-4ms 即完成, 零 winit 事件队列往返); 超时自动降级回异步 `WarmEvent::PrepReady`
+        let (sync_lock, sync_cvar) = &*prep_sync;
+        let guard = sync_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut guard, _) = sync_cvar
+            .wait_timeout_while(guard, Duration::from_millis(80), |s| s.result.is_none())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sync_res = guard.result.take();
+        guard.waiting = false;
+        drop(guard);
+
+        match sync_res {
+            Some(Ok(payload)) => {
+                let PrepReadyPayload {
+                    generation,
+                    lock,
+                    session,
+                    source,
+                    locale,
+                    output_path,
+                    monitors_argb,
+                    windows,
+                    primary_height_logical,
+                    prep_ms,
+                    prep_sent_at,
+                } = *payload;
+                self.handle_prep_ready(
+                    generation,
+                    lock,
+                    session,
+                    source,
+                    locale,
+                    output_path,
+                    monitors_argb,
+                    windows,
+                    primary_height_logical,
+                    prep_ms,
+                    prep_sent_at,
+                );
+            }
+            Some(Err(())) => {
+                self.deactivate_session();
+            }
+            None => {}
+        }
+        drop(captures);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -598,7 +701,10 @@ impl WarmStandbyApp {
         monitors_argb: Vec<(MonitorMeta, crate::compositor::PixelU32Buffer)>,
         windows: Vec<WindowInfo>,
         primary_height_logical: f64,
+        prep_ms: u64,
+        prep_sent_at: Instant,
     ) {
+        let queue_wait_ms = u64::try_from(prep_sent_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         if self
             .pending
             .as_ref()
@@ -617,6 +723,7 @@ impl WarmStandbyApp {
             return;
         }
 
+        let surface_started = Instant::now();
         #[allow(unused_mut)]
         let mut app = OverlayApp::new_common(
             true,
@@ -693,6 +800,8 @@ impl WarmStandbyApp {
 
         // 同步渲染 Metal 首帧后原子摘除 fast-freeze CALayer, 并在视图层切换完毕后复固主焦点窗,
         // 防止 `DisplaySurface::create` 替换 `CAMetalLayer` 后丢失键盘焦点导致 `Esc` 无响应.
+        let surface_ms = u64::try_from(surface_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let redraw_started = Instant::now();
         app.redraw_all();
         for (i, surf) in app.surfaces.iter_mut().enumerate() {
             pal::macos::detach_fast_freeze_layer(&surf.window);
@@ -701,12 +810,22 @@ impl WarmStandbyApp {
                 pal::macos::activate_macos_overlay_window(&surf.window);
             }
         }
+        let redraw_ms = u64::try_from(redraw_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let wake_ms =
+            u64::try_from(pending.trigger_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         crate::telemetry::track(crate::telemetry::TelemetryEvent::SessionOpened {
             launch_mode: "warm",
-            wake_ms: u64::try_from(app.session_started_at.elapsed().as_millis())
-                .unwrap_or(u64::MAX),
+            wake_ms,
+            ipc_ms: pending.ipc_ms,
+            capture_ms: Some(pending.capture_ms),
+            freeze_ms: Some(pending.freeze_ms),
+            prep_ms: Some(prep_ms),
+            queue_wait_ms: Some(queue_wait_ms),
+            surface_ms: Some(surface_ms),
+            redraw_ms: Some(redraw_ms),
             monitor_count: u64::try_from(app.surfaces.len()).unwrap_or(0),
+            footprint_kb: crate::perf::current_phys_footprint_kb(),
         });
         self.active_tcc_host = (pending.tcc_host_app, pending.tcc_host_path);
         self.active = Some(app);
@@ -729,6 +848,17 @@ impl ApplicationHandler<WarmEvent> for WarmStandbyApp {
                     event_loop.exit();
                     return;
                 }
+                // Socket 就绪后在后台预热 ScreenCaptureKit 与 `SCShareableContent` 缓存 (仅在已授权时执行, 零 TCC 弹窗).
+                let first_display_id = self.warm_windows.first().map(|s| s.display_id);
+                let _ = std::thread::Builder::new()
+                    .name("snap-sck-warmup".to_string())
+                    .spawn(move || {
+                        autoreleasepool(|_| {
+                            if pal::has_screen_recording_permission() {
+                                pal::macos::warmup_macos_sck_capture(first_display_id);
+                            }
+                        });
+                    });
             }
             event_loop.set_control_flow(ControlFlow::Wait);
         });
@@ -762,17 +892,20 @@ impl ApplicationHandler<WarmEvent> for WarmStandbyApp {
                     event_loop.set_control_flow(ControlFlow::Wait);
                 }
             }
-            WarmEvent::PrepReady {
-                generation,
-                lock,
-                session,
-                source,
-                locale,
-                output_path,
-                monitors_argb,
-                windows,
-                primary_height_logical,
-            } => {
+            WarmEvent::PrepReady(payload) => {
+                let PrepReadyPayload {
+                    generation,
+                    lock,
+                    session,
+                    source,
+                    locale,
+                    output_path,
+                    monitors_argb,
+                    windows,
+                    primary_height_logical,
+                    prep_ms,
+                    prep_sent_at,
+                } = *payload;
                 self.handle_prep_ready(
                     generation,
                     lock,
@@ -783,6 +916,8 @@ impl ApplicationHandler<WarmEvent> for WarmStandbyApp {
                     monitors_argb,
                     windows,
                     primary_height_logical,
+                    prep_ms,
+                    prep_sent_at,
                 );
             }
         });

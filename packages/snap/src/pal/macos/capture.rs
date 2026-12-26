@@ -52,6 +52,7 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    fn snap_sck_warmup(display_id: u32, exclude_pid: i32);
     fn snap_sck_capture_displays(
         display_ids: *const u32,
         widths_px: *const i32,
@@ -69,6 +70,10 @@ unsafe extern "C" {
         h: f64,
         exclude_pid: i32,
         timeout_ms: i32,
+        out_crop_x: *mut i32,
+        out_crop_y: *mut i32,
+        out_crop_w: *mut i32,
+        out_crop_h: *mut i32,
     ) -> *const c_void;
 }
 
@@ -308,8 +313,9 @@ pub struct CapturedCgDisplay {
     pub(super) cg_image: *const c_void,
 }
 
-// SAFETY: CoreGraphics `CGImageRef` 为不可变引用计数图像对象, 支持跨线程传递与任意线程释放.
+// SAFETY: CoreGraphics `CGImageRef` 为不可变引用计数图像对象, 支持跨线程传递、只读并发读取像素与任意线程释放.
 unsafe impl Send for CapturedCgDisplay {}
+unsafe impl Sync for CapturedCgDisplay {}
 
 impl Drop for CapturedCgDisplay {
     fn drop(&mut self) {
@@ -490,6 +496,49 @@ impl CapturedCgDisplay {
         })
     }
 
+    /// 查询底层 `CGImage` 实际像素宽高 (不拷贝像素缓冲).
+    pub(crate) fn cg_pixel_dims(&self) -> Option<(u32, u32)> {
+        if self.cg_image.is_null() {
+            return None;
+        }
+        // SAFETY: `self.cg_image` 为有效 `CGImageRef`.
+        let (w, h, bpp) = unsafe {
+            (
+                CGImageGetWidth(self.cg_image),
+                CGImageGetHeight(self.cg_image),
+                CGImageGetBitsPerPixel(self.cg_image),
+            )
+        };
+        if bpp != 32 || w == 0 || h == 0 {
+            return None;
+        }
+        Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?))
+    }
+
+    /// 分块流式将 `CGImage` 转为紧凑 RGBA 并直接写入 `writer` (使用 <=256KB 小块缓冲, 零 4K `Malloc Large` 堆滞留).
+    pub(crate) fn write_rgba_u8_to(&self, writer: &mut impl std::io::Write) -> Result<(), String> {
+        with_cg_image_raw_pixels(self.cg_image, |w, h, bpr, is_bgra_le, _, _, raw| {
+            let row_bytes = w.saturating_mul(4);
+            let rows_per_chunk = (256 * 1024 / row_bytes.max(1)).clamp(1, 64);
+            let mut chunk = vec![0_u8; row_bytes.saturating_mul(rows_per_chunk)];
+            let mut y = 0;
+            while y < h {
+                let n_rows = (h - y).min(rows_per_chunk);
+                let out = &mut chunk[..n_rows * row_bytes];
+                for r in 0..n_rows {
+                    let src_row = &raw[(y + r) * bpr..(y + r) * bpr + row_bytes];
+                    let dst_row = &mut out[r * row_bytes..(r + 1) * row_bytes];
+                    convert_row_to_rgba(src_row, dst_row, is_bgra_le);
+                }
+                writer
+                    .write_all(out)
+                    .map_err(|e| format!("failed to stream rgba chunk: {e}"))?;
+                y += n_rows;
+            }
+            Ok(())
+        })?
+    }
+
     /// 单遍并行将 `CGImage` 像素直转为紧凑 RGBA 字节流 (零中间缓冲, 供冷启动与无头截图复用).
     pub(crate) fn to_rgba_u8(&self) -> Result<Vec<u8>, String> {
         with_cg_image_raw_pixels(self.cg_image, |w, h, bpr, is_bgra_le, _, _, raw| {
@@ -504,6 +553,56 @@ impl CapturedCgDisplay {
             rgba
         })
     }
+}
+
+/// 裁掉 `capture_isolated_window` 偶发返回的整行/整列全透明 (`alpha == 0`) 异常留白边
+/// (保留所有圆角透明角标与抗锯齿边缘像素, 仅剔除整边完全透明的空带).
+pub(super) fn trim_fully_transparent_margins(
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let wu = w as usize;
+    let hu = h as usize;
+    if wu < 4 || hu < 4 || rgba.len() != wu.saturating_mul(hu).saturating_mul(4) {
+        return None;
+    }
+    let row_has_opaque = |y: usize| -> bool {
+        let base = y * wu * 4;
+        rgba[base..base + wu * 4]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| px[3] > 0)
+    };
+    let col_has_opaque = |x: usize, y0: usize, y1: usize| -> bool {
+        (y0..=y1).any(|y| rgba[(y * wu + x) * 4 + 3] > 0)
+    };
+
+    let y0 = (0..hu).find(|&y| row_has_opaque(y))?;
+    let y1 = (y0..hu).rfind(|&y| row_has_opaque(y)).unwrap_or(y0);
+    let x0 = (0..wu).find(|&x| col_has_opaque(x, y0, y1))?;
+    let x1 = (x0..wu).rfind(|&x| col_has_opaque(x, y0, y1)).unwrap_or(x0);
+
+    let nw = x1 - x0 + 1;
+    let nh = y1 - y0 + 1;
+    if nw < 4 || nh < 4 {
+        return None;
+    }
+    if x0 == 0 && y0 == 0 && nw == wu && nh == hu {
+        return Some((w, h, rgba));
+    }
+
+    let mut out = vec![0_u8; nw * nh * 4];
+    let src_stride = wu * 4;
+    let dst_stride = nw * 4;
+    for row in 0..nh {
+        let src_start = (y0 + row) * src_stride + x0 * 4;
+        let dst_start = row * dst_stride;
+        out[dst_start..dst_start + dst_stride]
+            .copy_from_slice(&rgba[src_start..src_start + dst_stride]);
+    }
+    Some((u32::try_from(nw).ok()?, u32::try_from(nh).ok()?, out))
 }
 
 /// 通过原生 `ScreenCaptureKit` (`SCContentFilter(desktopIndependentWindow:)`) 单独抓取无桌面壁纸与无外扩阴影的独立透明窗口 Straight RGBA 像素.
@@ -543,10 +642,7 @@ pub fn capture_isolated_window_macos(window_id: u32) -> Option<(u32, u32, Vec<u8
 
     let w = u32::try_from(w_usize).ok()?;
     let h = u32::try_from(h_usize).ok()?;
-    if w < 4 || h < 4 {
-        return None;
-    }
-    Some((w, h, rgba))
+    trim_fully_transparent_margins(w, h, rgba)
 }
 
 /// 纯 CoreGraphics 枚举当前显示器摘要 (替代 `xcap::Monitor::all`, 采用 `Display #{model}` 保持英文 `--lang en --json` 零 CJK 一致性).
@@ -601,8 +697,7 @@ pub fn list_display_summaries_macos() -> Result<Vec<DisplaySummary>, String> {
 }
 
 /// 通过原生 `ScreenCaptureKit` (`SCScreenshotManager` + `sourceRect`) 仅抓取指定逻辑矩形区域 RGBA 像素
-/// (供 `scroll_macos.rs` 9Hz 定时采集, 内存占用下降 ~10–20×, 且通过排除自身 PID 严格排除引导框与 HUD).
-/// 写入调用方复用的 `dst` 缓冲区, 避免滚动截长图每 tick 重新分配整帧像素.
+/// (优先委托运行中的 `snap _warm` 代理执行以规避 macOS `replayd` 同 inode 多进程冲突; 写入调用方复用的 `dst` 缓冲区).
 #[must_use]
 pub fn capture_macos_rect_rgba_into(
     rect: LogicalRect,
@@ -623,26 +718,91 @@ pub fn capture_macos_rect_rgba_into(
     } else {
         0
     };
-    // SAFETY: `snap_sck_capture_rect` 返回 retained `CGImageRef` 或 NULL, 由 `CfGuard` 释放.
-    let img = unsafe { snap_sck_capture_rect(rect.x, rect.y, rect.w, rect.h, exclude_pid, 2000) };
+    match crate::warm::try_capture_rect_via_warm(rect, exclude_pid, dst) {
+        crate::warm::WarmRectProxyResult::Captured(dims) => Some(dims),
+        crate::warm::WarmRectProxyResult::Failed => None,
+        crate::warm::WarmRectProxyResult::FallbackLocal => {
+            capture_macos_rect_rgba_local_into(rect, exclude_pid, dst)
+        }
+    }
+}
+
+/// 直接在当前进程内调用 `ScreenCaptureKit` (`snap_sck_capture_rect`) 抓取指定逻辑矩形区域 RGBA 像素.
+/// 供 `snap _warm` IPC 代理线程与无热待机进程回退路径共享.
+#[must_use]
+pub fn capture_macos_rect_rgba_local_into(
+    rect: LogicalRect,
+    exclude_pid: i32,
+    dst: &mut Vec<u8>,
+) -> Option<(u32, u32)> {
+    if !rect.x.is_finite()
+        || !rect.y.is_finite()
+        || !rect.w.is_finite()
+        || !rect.h.is_finite()
+        || rect.w < 1.0
+        || rect.h < 1.0
+    {
+        return None;
+    }
+    let mut raw_crop_x = 0_i32;
+    let mut raw_crop_y = 0_i32;
+    let mut raw_crop_w = 0_i32;
+    let mut raw_crop_h = 0_i32;
+    // SAFETY: `snap_sck_capture_rect` 返回 retained `CGImageRef` 或 NULL, 并写入精确像素裁剪子矩形, 由 `CfGuard` 释放.
+    let img = unsafe {
+        snap_sck_capture_rect(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            exclude_pid,
+            2000,
+            &raw mut raw_crop_x,
+            &raw mut raw_crop_y,
+            &raw mut raw_crop_w,
+            &raw mut raw_crop_h,
+        )
+    };
     if img.is_null() {
         return None;
     }
     let _img_guard = CfGuard(img);
 
     let (w_usize, h_usize) = with_cg_image_raw_pixels(img, |w, h, bpr, is_bgra_le, _, _, raw| {
-        let row_bytes = w.saturating_mul(4);
-        let total_bytes = row_bytes.saturating_mul(h);
+        let cx = usize::try_from(raw_crop_x)
+            .unwrap_or(0)
+            .min(w.saturating_sub(1));
+        let cy = usize::try_from(raw_crop_y)
+            .unwrap_or(0)
+            .min(h.saturating_sub(1));
+        let cw = if raw_crop_w > 0 {
+            usize::try_from(raw_crop_w)
+                .unwrap_or(w)
+                .min(w.saturating_sub(cx))
+        } else {
+            w.saturating_sub(cx)
+        };
+        let ch = if raw_crop_h > 0 {
+            usize::try_from(raw_crop_h)
+                .unwrap_or(h)
+                .min(h.saturating_sub(cy))
+        } else {
+            h.saturating_sub(cy)
+        };
+        let row_bytes = cw.saturating_mul(4);
+        let src_x_off = cx.saturating_mul(4);
+        let total_bytes = row_bytes.saturating_mul(ch);
         if dst.len() != total_bytes {
             dst.resize(total_bytes, 0);
         }
         dst.par_chunks_exact_mut(row_bytes)
             .enumerate()
             .for_each(|(y, dst_row)| {
-                let src_row = &raw[y * bpr..y * bpr + row_bytes];
+                let src_off = (cy + y) * bpr + src_x_off;
+                let src_row = &raw[src_off..src_off + row_bytes];
                 convert_row_to_rgba(src_row, dst_row, is_bgra_le);
             });
-        (w, h)
+        (cw, ch)
     })
     .ok()?;
 
@@ -761,9 +921,24 @@ pub fn query_macos_active_display_metas() -> Vec<MonitorMeta> {
     out
 }
 
+/// 预热 ScreenCaptureKit 与 `SCShareableContent` 缓存 (仅在热待机后台已确认录屏权限后调用).
+pub fn warmup_macos_sck_capture(display_id: Option<u32>) {
+    let did = display_id.unwrap_or(0);
+    let self_pid = i32::try_from(std::process::id()).unwrap_or(0);
+    // SAFETY: 纯标量参数传入 Swift C-ABI, 内部已对所有 ScreenCaptureKit 对象做局部生命周期释放.
+    unsafe {
+        snap_sck_warmup(did, self_pid);
+    }
+}
+
 /// 通过原生 `ScreenCaptureKit` (`SCScreenshotManager.captureImage`) 并行抓取全部活跃显示器 (跳过正常路径的冗余权限预检, 仅在失败时回检权限).
 pub fn capture_macos_cg_displays() -> Result<Vec<CapturedCgDisplay>, String> {
     capture_macos_cg_displays_impl(false)
+}
+
+/// 通过原生 `ScreenCaptureKit` 排除当前进程自身窗口 (复用热待机缓存的 `SCContentFilter`), 供 IPC 代理抓屏使用.
+pub fn capture_macos_cg_displays_excluding_self() -> Result<Vec<CapturedCgDisplay>, String> {
+    capture_macos_cg_displays_impl(true)
 }
 
 /// 通过原生 `ScreenCaptureKit` 排除当前 `snap` 进程覆盖窗, 严格抓取覆盖窗下方的干净桌面像素 (两阶段极速显露专用, 零自捕、零暗幕污染).
