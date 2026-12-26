@@ -19,7 +19,7 @@
 ```text
 archive  (有界 ZIP/OPC/严格 XML 1.0/纯 Rust 3MF 1.3 + Production/网格提取)
    |
-physics  (材料/品牌 TDS/热流变/桥接/首层流量/防积料/多变层高/悬垂冷却/翘曲倾覆/提速/层间结合/本地温湿度/准备度账本)
+physics  (材料/品牌 TDS/热流变/桥接/首层流量/防积料/多变层高/悬垂冷却/翘曲倾覆/提速/层间结合/自适应风道与四风扇协同/本地温湿度/准备度账本)
    |
 geometry (geom_common/geom2d/mesh_integrity/wall_bvh/seam_contour/mesh_topology/top_surface_pattern/bottom_ironing_pattern)
    |

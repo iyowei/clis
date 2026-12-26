@@ -118,6 +118,7 @@ m3f receipt verify model.bambu.3mf slice_audit.json --json
 
 # 9. 运行闭式 FDM 物理求解器
 m3f solve initial-layer-flow --material PETG-CF --bed-type "Engineering Plate" --json
+m3f solve airflow --material PLA --left-aux-fan on --min-layer-time 6 --right-occluded --json
 m3f solve vlh-safe-speed --material bambu_petg_cf --heights 0.20,0.12 --json
 m3f solve warping --material ABS --span 180 --height 60 --json
 m3f solve interlayer-adhesion --material PETG-CF --nozzle-temp 255 --bed-temp 70 --json
@@ -153,7 +154,7 @@ m3f print model.bambu.3mf --plate 1 --mode connect
 | `m3f cache [动作]`                      | 查看缓存占用与策略、轻松调整有效期 (`cache ttl 14d` / `12小时` / `never` / `default`) 与空间上限 (`cache max-size 1GB`) 或清理 (`cache clean [--expired-only]`)                                                                                                                                                        |
 | `m3f roundtrip <file.3mf>`              | 校验 Bambu Studio CLI 打开再导出后的 `project_settings.config` 配置往返保真度                                                                                                                                                                                                                                          |
 | `m3f receipt verify <3mf> <json>`       | 校验 `slice_audit.json` 回执的 SHA-256、门禁快照、分档与可选切片器版本                                                                                                                                                                                                                                                 |
-| `m3f solve <solver>`                    | 闭式 FDM 物理求解器: `initial-layer-flow` (`ilf`)、`bridge`、`vlh-safe-speed` (`vlh`)、`overhang-cooling` (`overhang`)、`interlayer-adhesion` (`adhesion`)、`safe-speed` (`speed`)、`scarf-seam` (`scarf`)、`warping`、`tipping`、`delamination`、`buildup` (`anti-buildup`)、`chamber`、`hdt`、`ambient`              |
+| `m3f solve <solver>`                    | 闭式 FDM 物理求解器: `initial-layer-flow` (`ilf`)、`bridge`、`vlh-safe-speed` (`vlh`)、`overhang-cooling` (`overhang`)、`interlayer-adhesion` (`adhesion`)、`safe-speed` (`speed`)、`scarf-seam` (`scarf`)、`warping`、`tipping`、`delamination`、`buildup` (`anti-buildup`)、`airflow`、`chamber`、`hdt`、`ambient`   |
 | `m3f record`                            | 原子更新耗材烘干、流量/PA 校准、自定义 TDS 与车间上下文账本                                                                                                                                                                                                                                                            |
 | `m3f materials`                         | 列出内置耗材热力学/流变参数、热床面板与实库耗材目录                                                                                                                                                                                                                                                                    |
 | `m3f lan <show\|set\|test\|clear>`      | 管理局域网直连打印机凭据与连通性测试 (`0o600` 隔离落盘至 `~/.config/m3f/lan_printer.json`, 全路径脱敏; `--mode lan` 需机端开启 `LAN Only` + `Developer Mode`)                                                                                                                                                          |

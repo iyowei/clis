@@ -435,7 +435,9 @@ pub fn solve_ambient_process_adjustments(
     let mat_u = mat.material_id.to_ascii_uppercase();
     let is_cf_mat =
         mat_u.contains("-CF") || mat_u.contains("-GF") || mat.fiber_volume_fraction > 0.0;
-    if state.t_chamber_c >= 39.0 || hc_risk != "OK" {
+    let is_high_temp_chamber =
+        crate::physics::airflow::is_high_temp_chamber_material(&mat.material_id);
+    if hc_risk != "OK" || (!is_high_temp_chamber && state.t_chamber_c >= 39.0) {
         req_exhaust = true;
         if mat_u.contains("PETG") {
             if is_cf_mat || hc_risk == "CRITICAL" || state.t_chamber_c >= 42.0 {

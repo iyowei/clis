@@ -172,6 +172,19 @@ pub fn build_slice_audit_receipt(
                 "aux_fan_body_max_pct".into(),
                 json!(round_n(pl.aux_fan_body_max_pct, 2)),
             );
+            m.insert("airduct_mode_seen".into(), json!(pl.airduct_mode_seen));
+            m.insert(
+                "right_filter_fan_body_max_pct".into(),
+                json!(round_n(pl.right_filter_fan_body_max_pct, 2)),
+            );
+            m.insert(
+                "left_aux_fan_body_max_pct".into(),
+                json!(round_n(pl.left_aux_fan_body_max_pct, 2)),
+            );
+            m.insert(
+                "exhaust_fan_body_max_pct".into(),
+                json!(round_n(pl.exhaust_fan_body_max_pct, 2)),
+            );
             m.insert(
                 "fake_end_macro_detected".into(),
                 json!(pl.fake_end_macro_detected),

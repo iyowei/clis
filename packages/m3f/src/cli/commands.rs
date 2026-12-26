@@ -1589,6 +1589,9 @@ fn run_audit_single(
                 file,
                 full.passed,
                 full.plates.len(),
+                full.static_report.audited_object_count,
+                full.static_report.total_object_count,
+                &full.static_report.plates_inventory,
                 &full.failures,
                 &full.static_report.ambient_warnings,
                 true,
@@ -1661,6 +1664,9 @@ fn run_audit_single(
             file,
             passed,
             rep.plate_ids.len(),
+            rep.audited_object_count,
+            rep.total_object_count,
+            &rep.plates_inventory,
             &combined_failures,
             &rep.ambient_warnings,
             args.roundtrip,
@@ -1977,6 +1983,9 @@ fn format_production_audit_text(
     file: &Path,
     passed: bool,
     plate_count: usize,
+    audited_object_count: usize,
+    total_object_count: usize,
+    plates_inventory: &[crate::rules::bambu_audit::PlateAuditSummary],
     failures: &[String],
     warnings: &[String],
     with_slicer: bool,
@@ -2021,15 +2030,30 @@ fn format_production_audit_text(
     lines.push(kv_line(
         lang.pick("审计档位", "Profile"),
         &format!(
-            "{} · {} · {} {}",
+            "{} · {} · {} {} · {}/{} {}",
             paint(prof_name, "36", color),
             mode_label,
             plate_count,
-            lang.pick("盘", "plates")
+            lang.pick("盘", "plates"),
+            audited_object_count,
+            total_object_count,
+            lang.pick("件已穷举", "objects audited"),
         ),
         lw,
         color,
     ));
+    if !plates_inventory.is_empty() {
+        let summary_parts: Vec<String> = plates_inventory
+            .iter()
+            .map(|p| format!("P{}({}{})", p.plate_id, p.object_count, lang.pick("件", "")))
+            .collect();
+        lines.push(kv_line(
+            lang.pick("分盘清单", "Plates"),
+            &summary_parts.join(" · "),
+            lw,
+            color,
+        ));
+    }
     if passed {
         lines.push(String::new());
         lines.push(ok_note_line(
@@ -2513,6 +2537,9 @@ fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
     let mut mf_hotend: Option<String> = None;
     let mut mf_plate: Option<String> = None;
     let mut mf_enclosure: Option<String> = None;
+    let mut mf_left_aux: Option<bool> = None;
+    let mut mf_exhaust_kit: Option<bool> = None;
+    let mut mf_ventobox: Option<bool> = None;
     if let Some(ref mpath) = args.manifest
         && let Ok(raw) = crate::io_util::read_bounded_utf8(mpath, 4 * 1024 * 1024)
         && let Ok(mf) = serde_json::from_str::<BuildManifestFile>(&raw)
@@ -2521,6 +2548,9 @@ fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         mf_hotend = mf.hotend;
         mf_plate = mf.plate.or(mf.bed_type);
         mf_enclosure = mf.enclosure_state;
+        mf_left_aux = mf.left_aux_fan_installed;
+        mf_exhaust_kit = mf.external_exhaust_kit;
+        mf_ventobox = mf.ventobox_replaces_left_aux;
     }
 
     let hint_dir = args
@@ -2536,6 +2566,9 @@ fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         plate: args.plate.as_deref().or(mf_plate.as_deref()),
         nozzle_diameter_mm: args.nozzle_explicit.then_some(args.nozzle_diameter_mm),
         enclosure_state: args.enclosure.as_deref().or(mf_enclosure.as_deref()),
+        left_aux_fan_installed: args.left_aux_fan.or(mf_left_aux),
+        external_exhaust_kit: args.exhaust_kit.or(mf_exhaust_kit),
+        ventobox_replaces_left_aux: args.ventobox_replaces_left_aux.or(mf_ventobox),
         profile_name: args.profile.as_deref(),
         context_path: args.context.as_deref(),
         project_hint_dir: hint_dir,
@@ -2817,6 +2850,45 @@ fn run_build(args: &BuildArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         lw,
         color,
     ));
+    let af = &rep.airflow;
+    let mode_lbl = match lang {
+        Lang::Zh => af.airduct_mode.label_zh(),
+        Lang::En => af.airduct_mode.label_en(),
+    };
+    let right_lbl = match (af.right_fan_role.as_str(), lang) {
+        ("internal_filtration", Lang::Zh) => format!("右(过滤) {:.0}%", af.right_fan_pct),
+        ("internal_filtration", Lang::En) => format!("right(filter) {:.0}%", af.right_fan_pct),
+        ("cooling_intake", Lang::Zh) => format!("右(冷却) {:.0}%", af.right_fan_pct),
+        ("cooling_intake", Lang::En) => format!("right(cool) {:.0}%", af.right_fan_pct),
+        ("side_aux", Lang::Zh) => format!("侧吹 {:.0}%", af.right_fan_pct),
+        ("side_aux", Lang::En) => format!("side-aux {:.0}%", af.right_fan_pct),
+        (_, Lang::Zh) => "右(无)".into(),
+        (_, Lang::En) => "right(off)".into(),
+    };
+    let left_lbl = if af.left_aux_fan_pct > 0.0 {
+        format!(
+            "{} {:.0}%",
+            lang.pick("左(辅助)", "left(aux)"),
+            af.left_aux_fan_pct
+        )
+    } else {
+        lang.pick("左(辅助) 关闭", "left(aux) off").into()
+    };
+    lines.push(kv_line(
+        lang.pick("风道与风扇", "Airflow"),
+        &format!(
+            "{mode_lbl} · {} {:.0}~{:.0}% · {right_lbl} · {left_lbl} · {} {:.0}% · vitrif {}°C / ch {}°C",
+            lang.pick("部件", "part"),
+            f.fan_min_pct,
+            f.fan_max_pct,
+            lang.pick("外排", "exhaust"),
+            f.exhaust_fan_pct,
+            f.temperature_vitrification_c,
+            f.chamber_temperature_target_c
+        ),
+        lw,
+        color,
+    ));
     lines.push(kv_line(
         lang.pick("排盘与支撑", "Layout"),
         &format!(
@@ -3038,6 +3110,9 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         enclosure_state: args
             .enclosure_explicit
             .then_some(args.enclosure_state.as_str()),
+        left_aux_fan_installed: args.left_aux_fan,
+        external_exhaust_kit: args.exhaust_kit,
+        ventobox_replaces_left_aux: args.ventobox_replaces_left_aux,
         profile_name: args.profile.as_deref(),
         context_path: args.context.as_deref(),
         project_hint_dir: None,
@@ -3442,6 +3517,56 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             Some(args.aux_fan_pct),
         )
         .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string())),
+        "airflow" | "fans" | "airduct" => {
+            let mut p =
+                crate::physics::airflow::AirflowSolveParams::default_p2s_for(&args.material);
+            p.bed_temp_c = args.bed_temp_c;
+            p.nozzle_diameter_mm = args.nozzle_diameter_mm;
+            p.layer_height_mm = args.layer_height_mm;
+            p.footprint_diag_mm = args.span_mm;
+            p.part_height_mm = args.height_mm;
+            p.min_layer_time_s = args.min_layer_time_s;
+            p.max_overhang_deg = args.angle_deg;
+            p.has_long_bridge = args.has_long_bridge;
+            p.part_min_x_mm = args.part_min_x_mm;
+            p.right_airflow_occluded = args.right_occluded;
+            p.enclosure_state = &args.enclosure_state;
+            p.ambient = Some(&amb);
+            if let Some(ref hw) = resolved_hw {
+                p.bed_width_mm = hw.printer.build_volume_mm[0];
+                p.max_chamber_temp_c = hw.printer.max_chamber_temp_c;
+                p.airduct_architecture = hw.printer.airduct_architecture;
+                p.has_right_filtration_mode = hw.printer.has_right_filtration_mode;
+                p.has_aux_fan = hw.printer.has_aux_fan;
+                p.supports_left_aux_fan = hw.printer.supports_left_aux_fan;
+                p.left_aux_fan_installed = hw.left_aux_fan_installed;
+                p.external_exhaust_installed = hw.external_exhaust_kit;
+                p.ventobox_replaces_left_aux = hw.ventobox_replaces_left_aux;
+            } else if let Some(ref pq) = args.printer
+                && let Some(pspec) = find_printer(pq, &[])
+            {
+                p.bed_width_mm = pspec.build_volume_mm[0];
+                p.max_chamber_temp_c = pspec.max_chamber_temp_c;
+                p.airduct_architecture = pspec.airduct_architecture;
+                p.has_right_filtration_mode = pspec.has_right_filtration_mode;
+                p.has_aux_fan = pspec.has_aux_fan;
+                p.supports_left_aux_fan = pspec.supports_left_aux_fan;
+                p.left_aux_fan_installed = pspec.default_left_aux_fan_installed;
+                p.external_exhaust_installed = pspec.default_external_exhaust_kit;
+                p.ventobox_replaces_left_aux = false;
+            }
+            if let Some(v) = args.left_aux_fan {
+                p.left_aux_fan_installed = v;
+            }
+            if let Some(v) = args.exhaust_kit {
+                p.external_exhaust_installed = v;
+            }
+            if let Some(v) = args.ventobox_replaces_left_aux {
+                p.ventobox_replaces_left_aux = v;
+            }
+            crate::physics::airflow::solve_airflow_control_plan(&p)
+                .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
+        }
         "hdt" => match get_material_profile(&args.material) {
             Ok(mp) => {
                 let key = mp.brand_key.as_deref().unwrap_or(&mp.material_id);
@@ -3476,6 +3601,9 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                 "anti-buildup",
                 "buildup",
                 "chamber",
+                "airflow",
+                "fans",
+                "airduct",
                 "hdt",
                 "ambient",
             ];
@@ -3782,6 +3910,9 @@ fn run_hardware(args: &HardwareArgs, lang: Lang, json_mode: bool) -> ExecOutput 
             hotend,
             plate,
             enclosure,
+            left_aux_fan,
+            exhaust_kit,
+            ventobox_replaces_left_aux,
         } => {
             let mut store = match load_hardware_store() {
                 Ok(s) => s,
@@ -3814,9 +3945,22 @@ fn run_hardware(args: &HardwareArgs, lang: Lang, json_mode: bool) -> ExecOutput 
                     json_mode,
                 );
             };
+            let prev = store.profiles.get(profile);
             let enc_val = enclosure
                 .clone()
                 .unwrap_or_else(|| p_spec.default_enclosure_state.clone());
+            let left_aux_val = left_aux_fan
+                .or_else(|| prev.and_then(|s| s.left_aux_fan_installed))
+                .unwrap_or(p_spec.default_left_aux_fan_installed)
+                && p_spec.supports_left_aux_fan;
+            let exhaust_val = exhaust_kit
+                .or_else(|| prev.and_then(|s| s.external_exhaust_kit))
+                .unwrap_or(p_spec.default_external_exhaust_kit)
+                && p_spec.has_exhaust_fan;
+            let ventobox_val = ventobox_replaces_left_aux
+                .or_else(|| prev.and_then(|s| s.ventobox_replaces_left_aux))
+                .unwrap_or(false)
+                && p_spec.supports_left_aux_fan;
             store.profiles.insert(
                 profile.clone(),
                 SavedHardwareProfile {
@@ -3824,6 +3968,9 @@ fn run_hardware(args: &HardwareArgs, lang: Lang, json_mode: bool) -> ExecOutput 
                     hotend_id: h_spec.id.clone(),
                     plate_id: pl_spec.id.clone(),
                     enclosure_state: Some(enc_val.clone()),
+                    left_aux_fan_installed: Some(left_aux_val),
+                    external_exhaust_kit: Some(exhaust_val),
+                    ventobox_replaces_left_aux: Some(ventobox_val),
                     notes: String::new(),
                 },
             );
@@ -3837,6 +3984,9 @@ fn run_hardware(args: &HardwareArgs, lang: Lang, json_mode: bool) -> ExecOutput 
                 hotend: h_spec,
                 plate: pl_spec,
                 enclosure_state: enc_val,
+                left_aux_fan_installed: left_aux_val,
+                external_exhaust_kit: exhaust_val,
+                ventobox_replaces_left_aux: ventobox_val,
                 source: format!("active_profile:{profile}"),
             };
             if json_mode {
@@ -4031,6 +4181,42 @@ fn format_telemetry_block(t: &PrinterTelemetry, lang: Lang, color: bool) -> Vec<
         lines.push(kv_line(
             lang.pick("温控", "Temps"),
             &temp_parts.join("  |  "),
+            lw,
+            color,
+        ));
+    }
+    let mut fan_parts = Vec::new();
+    if let Some(ref mode) = t.airduct_mode {
+        let mode_s = match (mode.as_str(), lang) {
+            ("cooling", Lang::Zh) => "冷却模式 (M145 P0)",
+            ("cooling", Lang::En) => "Cooling (M145 P0)",
+            ("chamber_retention", Lang::Zh) => "腔温保持模式 (M145 P1)",
+            ("chamber_retention", Lang::En) => "Chamber Retention (M145 P1)",
+            (other, _) => other,
+        };
+        fan_parts.push(paint(mode_s, "36", color));
+    }
+    if let Some(p1) = t.cooling_fan_pct {
+        fan_parts.push(format!("{} {p1}%", lang.pick("部件", "Part")));
+    }
+    if let Some(p2) = t.aux_fan_pct {
+        let lbl = if t.airduct_mode.as_deref() == Some("chamber_retention") {
+            lang.pick("右(过滤)", "Right(Filter)")
+        } else {
+            lang.pick("右(辅助)", "Right(Aux)")
+        };
+        fan_parts.push(format!("{lbl} {p2}%"));
+    }
+    if let Some(p10) = t.left_aux_fan_pct {
+        fan_parts.push(format!("{} {p10}%", lang.pick("左(辅助)", "Left(Aux)")));
+    }
+    if let Some(p3) = t.chamber_fan_pct {
+        fan_parts.push(format!("{} {p3}%", lang.pick("外排", "Exhaust")));
+    }
+    if !fan_parts.is_empty() {
+        lines.push(kv_line(
+            lang.pick("风道风扇", "Airflow"),
+            &fan_parts.join("  |  "),
             lw,
             color,
         ));
@@ -4632,6 +4818,9 @@ fn run_print(args: &PrintArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         for w in &ac.warnings {
             lines.push(warn_line(w, color));
         }
+    }
+    for aw in &rep.airduct_warnings {
+        lines.push(warn_line(aw, color));
     }
     if let Some(ref up) = rep.upload {
         lines.push(kv_line(

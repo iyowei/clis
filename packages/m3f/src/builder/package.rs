@@ -67,6 +67,7 @@ pub struct BuildArtifactReport {
     pub hardware: crate::hardware::ResolvedHardware,
     pub filament: DerivedFilamentPlan,
     pub process: DerivedProcessPlan,
+    pub airflow: crate::physics::airflow::AirflowControlPlan,
     pub parts: Vec<crate::builder::analyze::PartAnalysis>,
     pub warnings: Vec<String>,
 }
@@ -361,16 +362,11 @@ fn build_project_settings(
     let max_acc_s = fmt_num(hw.printer.max_accel_mm_s2);
     let max_spd_s = fmt_num(hw.printer.max_toolhead_speed_mm_s);
     let active_chamber = hw.printer.chamber_type == crate::hardware::ChamberType::ActiveHeated;
-    let chamber_temp_s = if active_chamber
-        && (f.material_type.contains("ABS")
-            || f.material_type.contains("ASA")
-            || f.material_type.contains("PA")
-            || f.material_type == "PC")
-    {
-        fmt_num(hw.printer.max_chamber_temp_c.min(60.0))
-    } else {
-        "0".to_string()
-    };
+    // IMPORTANT: On Bambu Lab P2S (`AdaptiveDualMode`), `chamber_temperatures >= 40` is the
+    // trigger in `machine_start_gcode` that engages sealed 100%-filter mode (`M145 P1` + `M106 P2 S255`)
+    // WITHOUT firing PETG's `M142 P6 R30 S40` exhaust cooling, even though `support_chamber_temp_control`
+    // remains `"0"` (no active chamber heater).
+    let chamber_temp_s = f.chamber_temperature_target_c.to_string();
 
     // Machine & printable geometry derived from resolved hardware catalog
     ps.entry("version").or_insert_with(|| json!("02.09.02.65"));
@@ -505,6 +501,7 @@ fn build_project_settings(
         "bottom_surface_pattern".into(),
         json!(p.bottom_surface_pattern),
     );
+    ps.insert("internal_solid_infill_pattern".into(), json!("monotonic"));
     ps.insert("bottom_surface_density".into(), json!("100%"));
     ps.insert("top_one_wall_type".into(), json!("topmost"));
     ps.insert("filter_out_gap_fill".into(), json!("2"));
@@ -776,6 +773,12 @@ fn build_project_settings(
     }
     let close_fan_s = f.no_cooling_first_layers.to_string();
     let full_fan_s = f.full_fan_speed_layer.to_string();
+    let close_aux_s = f.close_aux_fan_first_layers.to_string();
+    let full_aux_s = f.aux_fan_full_speed_layer.to_string();
+    ps.insert(
+        "temperature_vitrification".into(),
+        json!([f.temperature_vitrification_c.to_string()]),
+    );
     ps.insert("fan_min_speed".into(), json!([fmt_num(f.fan_min_pct)]));
     ps.insert("fan_max_speed".into(), json!([fmt_num(f.fan_max_pct)]));
     ps.insert("enable_overhang_bridge_fan".into(), json!(["1"]));
@@ -792,24 +795,36 @@ fn build_project_settings(
         json!([fmt_num(f.aux_fan_pct)]),
     );
     ps.insert(
+        "first_x_layer_fan_speed".into(),
+        json!([fmt_num(f.first_x_layer_fan_speed_pct)]),
+    );
+    ps.insert(
         "during_print_exhaust_fan_speed".into(),
         json!([fmt_num(f.exhaust_fan_pct)]),
+    );
+    ps.insert(
+        "complete_print_exhaust_fan_speed".into(),
+        json!([fmt_num(f.complete_print_exhaust_fan_pct)]),
+    );
+    ps.insert(
+        "activate_air_filtration".into(),
+        json!([if f.activate_air_filtration { "1" } else { "0" }]),
     );
     ps.insert("close_fan_the_first_x_layers".into(), json!([close_fan_s]));
     ps.insert(
         "close_additional_fan_first_x_layers".into(),
-        json!([close_fan_s]),
+        json!([close_aux_s]),
     );
     ps.insert(
         "close_optional_fan_first_x_layers".into(),
-        json!([close_fan_s]),
+        json!([close_aux_s]),
     );
     ps.insert("full_fan_speed_layer".into(), json!([full_fan_s]));
     ps.insert(
         "additional_fan_full_speed_layer".into(),
-        json!([full_fan_s]),
+        json!([full_aux_s]),
     );
-    ps.insert("optional_fan_full_speed_layer".into(), json!([full_fan_s]));
+    ps.insert("optional_fan_full_speed_layer".into(), json!([full_aux_s]));
     ps.insert(
         "fan_cooling_layer_time".into(),
         json!([f.fan_cooling_layer_time_s.to_string()]),
@@ -879,6 +894,7 @@ fn build_project_settings(
         "inner_wall_speed",
         "internal_bridge_support_thickness",
         "internal_solid_infill_line_width",
+        "internal_solid_infill_pattern",
         "internal_solid_infill_speed",
         "ironing_direction",
         "ironing_flow",
@@ -964,11 +980,14 @@ fn build_project_settings(
     fil_snap.insert("filament_id".into(), json!(f.filament_id));
     fil_snap.insert("compatible_printers".into(), json!([printer_settings_id]));
     for k in [
+        "activate_air_filtration",
         "additional_cooling_fan_speed",
         "additional_fan_full_speed_layer",
+        "chamber_temperatures",
         "close_additional_fan_first_x_layers",
         "close_fan_the_first_x_layers",
         "close_optional_fan_first_x_layers",
+        "complete_print_exhaust_fan_speed",
         "during_print_exhaust_fan_speed",
         "enable_overhang_bridge_fan",
         "enable_pressure_advance",
@@ -993,6 +1012,7 @@ fn build_project_settings(
         "filament_vendor",
         "filament_z_hop",
         "filament_z_hop_types",
+        "first_x_layer_fan_speed",
         "full_fan_speed_layer",
         "hot_plate_temp",
         "hot_plate_temp_initial_layer",
@@ -1007,6 +1027,7 @@ fn build_project_settings(
         "slow_down_for_layer_cooling",
         "slow_down_layer_time",
         "slow_down_min_speed",
+        "temperature_vitrification",
         "textured_plate_temp",
         "textured_plate_temp_initial_layer",
     ] {
@@ -1149,6 +1170,7 @@ pub fn package_build_plan(
             hardware: plan.hardware.clone(),
             filament: plan.filament.clone(),
             process: plan.process.clone(),
+            airflow: plan.airflow.clone(),
             parts: parts_summary,
             warnings: plan.warnings.clone(),
         });
@@ -1529,6 +1551,7 @@ pub fn package_build_plan(
         hardware: plan.hardware.clone(),
         filament: plan.filament.clone(),
         process: plan.process.clone(),
+        airflow: plan.airflow.clone(),
         parts: parts_summary,
         warnings: plan.warnings.clone(),
     })

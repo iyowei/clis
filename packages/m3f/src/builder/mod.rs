@@ -34,6 +34,9 @@ pub struct BuildManifestFile {
     pub hotend: Option<String>,
     pub plate: Option<String>,
     pub enclosure_state: Option<String>,
+    pub left_aux_fan_installed: Option<bool>,
+    pub external_exhaust_kit: Option<bool>,
+    pub ventobox_replaces_left_aux: Option<bool>,
     pub material: Option<String>,
     pub stock_key: Option<String>,
     pub bed_type: Option<String>,
@@ -119,6 +122,16 @@ pub fn build_3mf_from_files(
             && !opts.hardware.source.contains("cli:--enclosure")
         {
             opts.hardware.enclosure_state = enc;
+        }
+        if let Some(v) = mf.left_aux_fan_installed {
+            opts.hardware.left_aux_fan_installed = v && opts.hardware.printer.supports_left_aux_fan;
+        }
+        if let Some(v) = mf.external_exhaust_kit {
+            opts.hardware.external_exhaust_kit = v && opts.hardware.printer.has_exhaust_fan;
+        }
+        if let Some(v) = mf.ventobox_replaces_left_aux {
+            opts.hardware.ventobox_replaces_left_aux =
+                v && opts.hardware.printer.supports_left_aux_fan;
         }
         if let Some(v) = mf.material {
             opts.material = v;

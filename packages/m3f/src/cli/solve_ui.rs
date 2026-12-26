@@ -45,6 +45,7 @@ pub fn format_solve_card_colored(
         "delamination" => render_delamination(material, val, lang, color),
         "buildup" | "anti-buildup" => render_buildup(material, val, lang, color),
         "chamber" => render_chamber(material, val, lang, color),
+        "airflow" | "fans" | "airduct" => render_airflow(material, val, lang, color),
         "hdt" => render_hdt(material, val, lang, color),
         "ambient" => render_ambient(val, lang, color),
         _ => render_fallback(solver, material, val, lang, color),
@@ -3587,6 +3588,216 @@ fn render_ambient(v: &Value, lang: Lang, color: bool) -> Vec<String> {
         ));
     }
     lines
+}
+
+// ---------------------------------------------------------------------------
+// 15. Airduct Mode & 4-Fan Coupled Control Plan
+// ---------------------------------------------------------------------------
+
+fn render_airflow(material: &str, v: &Value, lang: Lang, color: bool) -> Vec<String> {
+    let mat = get_str(v, "material_id").unwrap_or(material);
+    let mode_raw = get_str(v, "airduct_mode").unwrap_or("chamber_retention_mode");
+    let mode_lbl = match (mode_raw, lang) {
+        ("cooling_mode", Lang::Zh) => "冷却模式 (M145 P0 · 外吸冷风)",
+        ("cooling_mode", Lang::En) => "Cooling Mode (M145 P0 · external cold intake)",
+        ("chamber_retention_mode", Lang::Zh) => "腔温保持模式 (M145 P1 · 腔内循环过滤)",
+        ("chamber_retention_mode", Lang::En) => {
+            "Chamber Retention Mode (M145 P1 · internal filtration)"
+        }
+        ("open_ambient", Lang::Zh) => "开放式自然对流 (无封箱风道)",
+        ("open_ambient", Lang::En) => "Open Ambient (no chamber airduct)",
+        (other, _) => other,
+    };
+    let right_plain = format!("{mat} · {mode_lbl}");
+    let right_styled = paint(
+        &right_plain,
+        if mode_raw == "cooling_mode" {
+            "36"
+        } else {
+            "32"
+        },
+        color,
+    );
+    let mut lines = header_lines(
+        lang.pick(
+            "机箱风道与四风扇协同控制方案",
+            "Chamber Airduct & 4-Fan Plan",
+        ),
+        &right_plain,
+        Some(&right_styled),
+        color,
+        lang,
+    );
+    let w = lw(lang);
+
+    lines.push(kv_line(
+        lang.pick("风道模式", "Airduct Mode"),
+        &paint(mode_lbl, "1", color),
+        w,
+        color,
+    ));
+
+    let pmin = get_f64(v, "part_fan_min_pct").unwrap_or(0.0);
+    let pmax = get_f64(v, "part_fan_max_pct").unwrap_or(0.0);
+    let pov = get_f64(v, "overhang_fan_pct").unwrap_or(0.0);
+    let ov_thr = get_str(v, "overhang_fan_threshold").unwrap_or("25%");
+    lines.push(kv_line(
+        lang.pick("部件风扇 (P1)", "Part Fan (P1)"),
+        &format!(
+            "{}% ~ {}% · {} {}% (@ {ov_thr})",
+            fmt_num(pmin, 0),
+            fmt_num(pmax, 0),
+            lang.pick("悬垂/桥接", "overhang/bridge"),
+            fmt_num(pov, 0),
+        ),
+        w,
+        color,
+    ));
+
+    let r_role = get_str(v, "right_fan_role").unwrap_or("none");
+    let r_pct = get_f64(v, "right_fan_pct").unwrap_or(0.0);
+    let r_role_lbl = match (r_role, lang) {
+        ("internal_filtration", Lang::Zh) => "腔内循环过滤",
+        ("internal_filtration", Lang::En) => "Internal carbon/HEPA filtration",
+        ("cooling_intake", Lang::Zh) => "外吸冷风辅助冷却",
+        ("cooling_intake", Lang::En) => "External cold air intake cooling",
+        ("side_aux", Lang::Zh) => "单侧辅助冷却",
+        ("side_aux", Lang::En) => "Side auxiliary cooling",
+        (_, Lang::Zh) => "关闭 / 无",
+        (_, Lang::En) => "Off / None",
+    };
+    lines.push(kv_line(
+        lang.pick("右风扇 (P2)", "Right Fan (P2)"),
+        &format!("{}% ({r_role_lbl})", fmt_num(r_pct, 0)),
+        w,
+        color,
+    ));
+
+    let l_dec = get_str(v, "left_aux_decision").unwrap_or("disable");
+    let l_pct = get_f64(v, "left_aux_fan_pct").unwrap_or(0.0);
+    let l_rec = get_f64(v, "left_aux_recommended_if_installed_pct").unwrap_or(0.0);
+    let (l_lbl, l_tone) = match (l_dec, lang) {
+        ("enable", Lang::Zh) => ("建议开启", "1;32"),
+        ("enable", Lang::En) => ("Enable", "1;32"),
+        ("conditional_low", Lang::Zh) => ("条件低档开启", "1;33"),
+        ("conditional_low", Lang::En) => ("Conditional low", "1;33"),
+        ("disable", Lang::Zh) => ("严禁开启 (强制关闭)", "1;31"),
+        ("disable", Lang::En) => ("Disable (forced 0%)", "1;31"),
+        (_, Lang::Zh) => ("未装或接口被过滤占用 (关闭)", "2"),
+        (_, Lang::En) => ("Unavailable / replaced (off)", "2"),
+    };
+    let l_extra = if l_dec == "unavailable" && l_rec > 0.0 {
+        format!(
+            " · {} {}%",
+            lang.pick("若加装建议", "if installed"),
+            fmt_num(l_rec, 0)
+        )
+    } else {
+        String::new()
+    };
+    lines.push(kv_line(
+        lang.pick("左辅助 (P10)", "Left Aux (P10)"),
+        &format!(
+            "{} · {}%{l_extra}",
+            paint(l_lbl, l_tone, color),
+            fmt_num(l_pct, 0),
+        ),
+        w,
+        color,
+    ));
+
+    let exh = get_f64(v, "exhaust_fan_pct").unwrap_or(0.0);
+    let m142_s = get_str(v, "exhaust_autocool_m142")
+        .map(|s| format!(" · {s}"))
+        .unwrap_or_else(|| {
+            if get_bool(v, "post_print_air_filtration").unwrap_or(false) {
+                format!(
+                    " · {}",
+                    lang.pick(
+                        "打印中锁温, 完成后外排净化",
+                        "sealed in-print, purge on finish"
+                    )
+                )
+            } else {
+                String::new()
+            }
+        });
+    lines.push(kv_line(
+        lang.pick("外排 (P3/M142)", "Exhaust (P3)"),
+        &format!("{}%{m142_s}", fmt_num(exh, 0)),
+        w,
+        color,
+    ));
+
+    let vitrif = get_u64(v, "temperature_vitrification_c").unwrap_or(55);
+    let ch_t = get_u64(v, "chamber_temperature_target_c").unwrap_or(0);
+    let slicer_aux = get_f64(v, "slicer_additional_cooling_fan_speed_pct").unwrap_or(0.0);
+    let first_x = get_f64(v, "slicer_first_x_layer_fan_speed_pct").unwrap_or(0.0);
+    let close_l = get_u64(v, "close_aux_fan_first_layers").unwrap_or(3);
+    let full_l = get_u64(v, "aux_fan_full_speed_layer").unwrap_or(5);
+    lines.push(kv_line(
+        lang.pick("切片触发键", "Slicer Keys"),
+        &format!(
+            "vitrif={vitrif}°C · chamber={ch_t}°C · aux={}% · L1_aux={}% · ramp=L{close_l}->L{full_l}",
+            fmt_num(slicer_aux, 0),
+            fmt_num(first_x, 0),
+        ),
+        w,
+        color,
+    ));
+
+    let t_ch = get_f64(v, "estimated_chamber_temp_c").unwrap_or(30.0);
+    let hc = get_str(v, "heat_creep_risk").unwrap_or("OK");
+    let enc_rec = loc_enclosure(
+        get_str(v, "enclosure_recommendation").unwrap_or("enclosed_exhaust_100"),
+        lang,
+    );
+    lines.push(kv_line(
+        lang.pick("仓温与封箱", "Chamber & Door"),
+        &format!(
+            "{}°C · {} {hc} · {} {enc_rec}",
+            fmt_num(t_ch, 1),
+            lang.pick("热蠕变", "heat-creep"),
+            lang.pick("建议", "recommended"),
+        ),
+        w,
+        color,
+    ));
+
+    if let Some(reasons) = v.get("left_aux_trigger_reasons").and_then(Value::as_array)
+        && !reasons.is_empty()
+    {
+        lines.push(String::new());
+        lines.push(section_heading(
+            lang.pick("左辅助风扇与风道决策依据", "Left-Aux & Airduct Rationale"),
+            color,
+        ));
+        for r in reasons {
+            if let Some(s) = r.as_str() {
+                let text = match lang {
+                    Lang::Zh => clean_alert_text(s, lang),
+                    Lang::En => localize_airflow_note_en(s),
+                };
+                lines.push(neutral_line(&text, color));
+            }
+        }
+    }
+    if let Some(warns) = v.get("warnings").and_then(Value::as_array) {
+        for wn in warns {
+            if let Some(s) = wn.as_str() {
+                let text = match lang {
+                    Lang::Zh => clean_alert_text(s, lang),
+                    Lang::En => localize_airflow_note_en(s),
+                };
+                lines.push(warn_line(&text, color));
+            }
+        }
+    }
+    lines
+}
+
+fn localize_airflow_note_en(raw: &str) -> String {
+    crate::i18n::translate_airflow_note_en(raw).unwrap_or_else(|| clean_alert_text(raw, Lang::En))
 }
 
 fn render_bottom_fusion(material: &str, v: &Value, lang: Lang, color: bool) -> Vec<String> {

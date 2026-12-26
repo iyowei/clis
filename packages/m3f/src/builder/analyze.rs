@@ -10,27 +10,34 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::archive::mesh_3mf::MeshData;
-use crate::builder::layout::{LayoutRequestItem, pack_items_into_plates};
+use crate::builder::layout::{
+    AirflowLayoutHint, LayoutRequestItem, detect_right_airflow_occlusion,
+    pack_items_with_airflow_awareness,
+};
 use crate::builder::stl::{OverhangSummary, analyze_mesh_overhang, check_part_manifold};
 use crate::geometry::mesh_integrity::analyze_indexed_mesh_integrity_core;
 use crate::geometry::mesh_topology::{
     analyze_bottom_surface_regions_core, analyze_top_surface_regions_core,
 };
 use crate::geometry::surface_patterns::{
-    solve_bottom_surface_pattern_budget, solve_top_surface_pattern_budget,
+    solve_bottom_surface_pattern_budget, solve_top_surface_pattern_for_mesh,
 };
 use crate::hardware::{
     ResolvedHardware, evaluate_hardware_material_compatibility, find_hotend, find_plate,
     find_printer,
 };
-use crate::physics::ambient::{AmbientEnvironment, solve_ambient_process_adjustments};
+use crate::physics::airflow::{
+    AirflowControlPlan, AirflowSolveParams, LEFT_AUX_OUTLET_SAFE_CLEARANCE_MM,
+    solve_airflow_control_plan,
+};
+use crate::physics::ambient::AmbientEnvironment;
 use crate::physics::ilf_buildup::{
     BottomFusionParams, InitialLayerFlowParams, solve_anti_buildup_process_budget,
     solve_anti_stringing_budget, solve_bottom_fusion_budget, solve_initial_layer_flow,
     solve_seam_concealment_budget, solve_surface_finish_budget,
 };
 use crate::physics::interlayer_adhesion::{
-    InterlayerAdhesionWindowParams, get_interlayer_adhesion_spec, solve_interlayer_adhesion_window,
+    InterlayerAdhesionWindowParams, solve_interlayer_adhesion_window,
 };
 use crate::physics::materials::{get_build_plate_profile, get_material_profile};
 use crate::physics::mechanics_speed::{
@@ -136,6 +143,9 @@ impl Default for BuildOptions {
         let plate = find_plate("engineering_plate", &[]).expect("builtin engineering plate");
         let hw = ResolvedHardware {
             enclosure_state: printer.default_enclosure_state.clone(),
+            left_aux_fan_installed: printer.default_left_aux_fan_installed,
+            external_exhaust_kit: printer.default_external_exhaust_kit,
+            ventobox_replaces_left_aux: false,
             printer,
             hotend,
             plate,
@@ -198,7 +208,14 @@ pub struct DerivedFilamentPlan {
     pub overhang_fan_pct: f64,
     pub overhang_fan_threshold: String,
     pub aux_fan_pct: f64,
+    pub first_x_layer_fan_speed_pct: f64,
     pub exhaust_fan_pct: f64,
+    pub complete_print_exhaust_fan_pct: f64,
+    pub activate_air_filtration: bool,
+    pub temperature_vitrification_c: i32,
+    pub chamber_temperature_target_c: i32,
+    pub close_aux_fan_first_layers: usize,
+    pub aux_fan_full_speed_layer: usize,
     pub requires_hardened_nozzle: bool,
     pub no_cooling_first_layers: usize,
     pub full_fan_speed_layer: usize,
@@ -313,6 +330,7 @@ pub struct BuildPlan {
     pub plate_titles: BTreeMap<i32, String>,
     pub filament: DerivedFilamentPlan,
     pub process: DerivedProcessPlan,
+    pub airflow: AirflowControlPlan,
     pub parts: Vec<PreparedPart>,
     pub warnings: Vec<String>,
 }
@@ -774,22 +792,6 @@ pub fn analyze_and_plan_build(
         )?
         .bridge_flow
     };
-    let amb_adj = solve_ambient_process_adjustments(
-        &mat_key,
-        Some(&ambient),
-        None,
-        None,
-        true,
-        12.0,
-        "unknown",
-        bed_temp_c,
-        6.0,
-    )
-    .ok();
-
-    let ila_spec = get_interlayer_adhesion_spec(&mat_key)
-        .or_else(|_| get_interlayer_adhesion_spec(&fil_type))
-        .unwrap_or_else(|_| get_interlayer_adhesion_spec("bambu_petg_cf").unwrap());
     let ast_rep = solve_anti_stringing_budget(&mat_key)
         .or_else(|_| solve_anti_stringing_budget(&fil_type))
         .unwrap_or_else(|_| solve_anti_stringing_budget("bambu_petg_cf").unwrap());
@@ -838,30 +840,51 @@ pub fn analyze_and_plan_build(
         .or_else(|_| get_overhang_cooling_spec(&fil_type))
         .ok();
 
-    let fan_min = ila_spec.u_fan_recommended.min(ila_spec.u_fan_max_cap);
-    let fan_max = ila_spec.u_fan_max_cap.max(fan_min);
-    let aux_fan = ila_spec.aux_fan_max_pct.min(0.0);
-    let exhaust_fan = if fil_type.contains("PETG")
-        || amb_adj.as_ref().is_some_and(|a| a.require_full_exhaust_fan)
-    {
-        100.0
-    } else {
-        0.0
+    // Pre-scan true input bounding envelopes so preliminary airflow & per-part warping stay coherent
+    let (pre_max_diag, pre_max_h) = inputs.iter().filter_map(|inp| inp.mesh.bbox()).fold(
+        (0.0_f64, 0.0_f64),
+        |(md, mh), (mn, mx)| {
+            let dx = (mx[0] - mn[0]).abs();
+            let dy = (mx[1] - mn[1]).abs();
+            let dz = (mx[2] - mn[2]).abs();
+            (md.max(dx.hypot(dy)), mh.max(dz))
+        },
+    );
+
+    let prelim_airflow_params = AirflowSolveParams {
+        material_id: &mat_key,
+        bed_temp_c: Some(bed_temp_c),
+        nozzle_diameter_mm: noz,
+        layer_height_mm: lh,
+        footprint_diag_mm: pre_max_diag.max(10.0),
+        part_height_mm: pre_max_h.max(1.0),
+        min_layer_time_s: None,
+        max_overhang_deg: 40.0,
+        has_long_bridge: false,
+        structural_load_bearing: true,
+        part_min_x_mm: None,
+        right_airflow_occluded: false,
+        bed_width_mm: opts.bed_width_mm,
+        max_chamber_temp_c: hw.printer.max_chamber_temp_c,
+        airduct_architecture: hw.printer.airduct_architecture,
+        has_right_filtration_mode: hw.printer.has_right_filtration_mode,
+        has_aux_fan: hw.printer.has_aux_fan,
+        supports_left_aux_fan: hw.printer.supports_left_aux_fan,
+        left_aux_fan_installed: hw.left_aux_fan_installed,
+        external_exhaust_installed: hw.external_exhaust_kit,
+        ventobox_replaces_left_aux: hw.ventobox_replaces_left_aux,
+        enclosure_state: &hw.enclosure_state,
+        ambient: Some(&ambient),
     };
+    let prelim_airflow = solve_airflow_control_plan(&prelim_airflow_params)?;
+
+    let fan_min = prelim_airflow.part_fan_min_pct;
+    let fan_max = prelim_airflow.part_fan_max_pct;
+    let aux_fan = prelim_airflow.slicer_additional_cooling_fan_speed_pct;
+    let exhaust_fan = prelim_airflow.exhaust_fan_pct;
     let mut overhang_fan = ohc_spec
         .map(|s| s.overhang_fan_speed_recommended_pct as f64)
-        .unwrap_or_else(|| {
-            if fil_type.contains("PLA") {
-                100.0
-            } else if fil_type.contains("ABS")
-                || fil_type.contains("ASA")
-                || fil_type.contains("PA")
-            {
-                50.0
-            } else {
-                90.0
-            }
-        });
+        .unwrap_or(prelim_airflow.overhang_fan_pct);
     if let Some(os) = ohc_spec
         && let Ok(ohc_chk) = solve_overhang_cooling_coupling(
             &mat_key,
@@ -907,6 +930,7 @@ pub fn analyze_and_plan_build(
         half_z_mm: f64,
         extra_meta: BTreeMap<String, String>,
         bridge_seal_bands: Vec<(f64, f64)>,
+        has_external_bridge: bool,
         custom_layer_ranges: Vec<CustomLayerRangeSpec>,
     }
 
@@ -1090,46 +1114,24 @@ pub fn analyze_and_plan_build(
                 1.0,
             )
             .ok();
-            let top_pat = top_topo
-                .as_ref()
-                .and_then(|topo| {
-                    let pr = topo.regions.first()?;
-                    solve_top_surface_pattern_budget(
-                        pr.is_annulus,
-                        pr.outer_circularity,
-                        pr.radial_runout_delta_r,
-                        pr.outer_radius_mm,
-                        if pr.is_annulus {
-                            pr.inner_radius_mm
-                        } else {
-                            0.0
-                        },
-                        topo.eligible_narrow_ring_area_ratio,
-                        (noz * 1.05).clamp(0.38, 0.60),
-                        spd_p.outer_wall_line_width_mm,
-                        buildup_rep.recommended_inner_wall_line_width_mm,
-                        wall_loops,
-                        lh,
-                        5.0 * lh,
-                        infill_frac,
-                        buildup_rep.recommended_sparse_infill_line_width_mm,
-                        false,
-                        "no ironing",
-                        false,
-                        pr.is_annulus.then_some(pr.inner_circularity),
-                        pr.is_annulus.then_some(pr.inner_radial_runout_delta_r),
-                        if pr.is_annulus {
-                            pr.concentricity_eccentricity
-                        } else {
-                            0.0
-                        },
-                        None,
-                        None,
-                    )
-                    .ok()
-                    .map(|b| b.recommended_pattern)
-                })
-                .unwrap_or_else(|| "monotonic".to_string());
+            let top_pat = solve_top_surface_pattern_for_mesh(
+                &bed_mesh.verts,
+                &bed_mesh.tris,
+                0.05,
+                (noz * 1.05).clamp(0.38, 0.60),
+                20.0,
+                spd_p.outer_wall_line_width_mm,
+                buildup_rep.recommended_inner_wall_line_width_mm,
+                wall_loops,
+                lh,
+                5.0 * lh,
+                infill_frac,
+                buildup_rep.recommended_sparse_infill_line_width_mm,
+                false,
+            )
+            .ok()
+            .map(|b| b.recommended_pattern)
+            .unwrap_or_else(|| "monotonic".to_string());
 
             // Derive bridge + `+2` sealing height bands (both internal roof bridges over sparse
             // infill and flat horizontal downward-facing overhang ceilings) so real Bambu G-code
@@ -1177,6 +1179,7 @@ pub fn analyze_and_plan_build(
                     }
                 }
             }
+            let has_external_bridge = ceiling_area_by_z.values().any(|&area| area >= 10.0);
             for (z_key, area) in ceiling_area_by_z {
                 if area >= 10.0 {
                     let z_bridge = (z_key as f64) / 10.0;
@@ -1211,6 +1214,16 @@ pub fn analyze_and_plan_build(
             .ok()
             .and_then(|topo| {
                 let pr = topo.bed_regions.first()?;
+                let split_ratio = (topo.bed_eligible_narrow_ring_area_ratio
+                    + topo.bed_eligible_split_ring_area_ratio)
+                    .min(1.0);
+                if !pr.is_eligible_narrow_ring
+                    && topo.bed_eligible_split_ring_area_ratio > 0.0
+                    && split_ratio >= 0.70 - 1e-9
+                    && topo.overhang_bottom_area_ratio <= 0.10 + 1e-9
+                {
+                    return Some("concentric".to_string());
+                }
                 solve_bottom_surface_pattern_budget(
                     pr.is_annulus,
                     pr.outer_circularity,
@@ -1243,6 +1256,12 @@ pub fn analyze_and_plan_build(
 
             if top_pat != "monotonic" {
                 extra_meta.insert("top_surface_pattern".into(), top_pat.clone());
+                if top_pat == "concentric"
+                    && wall_loops >= 6
+                    && !extra_meta.contains_key("top_one_wall_type")
+                {
+                    extra_meta.insert("top_one_wall_type".into(), "not apply".into());
+                }
             }
             if bot_pat != "monotonic" {
                 extra_meta.insert("bottom_surface_pattern".into(), bot_pat.clone());
@@ -1426,6 +1445,7 @@ pub fn analyze_and_plan_build(
                 half_z_mm: half_z,
                 extra_meta,
                 bridge_seal_bands,
+                has_external_bridge,
                 custom_layer_ranges: merged_custom_ranges,
             })
         })
@@ -1433,7 +1453,59 @@ pub fn analyze_and_plan_build(
 
     let mut raw_parts = raw_parts?;
 
-    // Auto-pack parts unless explicit plate + offsets were supplied for every part
+    // Compute true pre-layout geometry metrics so layout wind awareness reflects real overhangs/bridges
+    let max_footprint_diag_mm = raw_parts
+        .iter()
+        .map(|rp| (rp.analysis.dims_mm[0].hypot(rp.analysis.dims_mm[1])).max(1.0))
+        .fold(0.0_f64, f64::max);
+    let max_part_height_mm = raw_parts
+        .iter()
+        .map(|rp| rp.analysis.dims_mm[2])
+        .fold(0.0_f64, f64::max);
+    let max_overhang_deg = raw_parts
+        .iter()
+        .map(|rp| rp.analysis.overhang.max_overhang_angle_deg)
+        .fold(0.0_f64, f64::max);
+    let has_long_bridge = raw_parts.iter().any(|rp| rp.has_external_bridge);
+    let est_min_layer_time_s = raw_parts
+        .iter()
+        .filter_map(|rp| {
+            let perim = 2.0 * (rp.analysis.dims_mm[0] + rp.analysis.dims_mm[1]);
+            let eff_speed = spd_rep.outer_wall_speed_mm_s.max(20.0);
+            let lt = (perim * (wall_loops.max(1) as f64)) / eff_speed;
+            lt.is_finite().then_some(lt)
+        })
+        .fold(f64::INFINITY, f64::min);
+
+    let pre_layout_airflow = solve_airflow_control_plan(&AirflowSolveParams {
+        material_id: &mat_key,
+        bed_temp_c: Some(bed_temp_c),
+        nozzle_diameter_mm: noz,
+        layer_height_mm: lh,
+        footprint_diag_mm: max_footprint_diag_mm.max(10.0),
+        part_height_mm: max_part_height_mm.max(1.0),
+        min_layer_time_s: est_min_layer_time_s
+            .is_finite()
+            .then_some(est_min_layer_time_s),
+        max_overhang_deg,
+        has_long_bridge,
+        structural_load_bearing: true,
+        part_min_x_mm: None,
+        right_airflow_occluded: false,
+        bed_width_mm: opts.bed_width_mm,
+        max_chamber_temp_c: hw.printer.max_chamber_temp_c,
+        airduct_architecture: hw.printer.airduct_architecture,
+        has_right_filtration_mode: hw.printer.has_right_filtration_mode,
+        has_aux_fan: hw.printer.has_aux_fan,
+        supports_left_aux_fan: hw.printer.supports_left_aux_fan,
+        left_aux_fan_installed: hw.left_aux_fan_installed,
+        external_exhaust_installed: hw.external_exhaust_kit,
+        ventobox_replaces_left_aux: hw.ventobox_replaces_left_aux,
+        enclosure_state: &hw.enclosure_state,
+        ambient: Some(&ambient),
+    })?;
+
+    // Auto-pack parts with wind-aware ordering & left-outlet clearance unless explicit plate + offsets were supplied
     let all_explicit = inputs
         .iter()
         .all(|i| i.plate_id.is_some() && i.dx_mm.is_some() && i.dy_mm.is_some());
@@ -1448,7 +1520,32 @@ pub fn analyze_and_plan_build(
                 brim_mm: p.analysis.recommended_brim_width_mm,
             })
             .collect();
-        let placed = pack_items_into_plates(&reqs, opts.bed_width_mm, opts.bed_depth_mm, 10.0)?;
+        let part_metrics: BTreeMap<usize, (f64, f64)> = raw_parts
+            .iter()
+            .map(|p| {
+                (
+                    p.analysis.index,
+                    (
+                        p.analysis.dims_mm[2],
+                        p.analysis.overhang.max_overhang_angle_deg,
+                    ),
+                )
+            })
+            .collect();
+        let layout_hint = AirflowLayoutHint {
+            aux_fan_side: hw.printer.aux_fan_side.clone(),
+            left_aux_active: hw.effective_left_aux_available()
+                && pre_layout_airflow.left_aux_fan_pct > 0.0,
+            left_outlet_safe_clearance_mm: LEFT_AUX_OUTLET_SAFE_CLEARANCE_MM,
+            part_metrics,
+        };
+        let placed = pack_items_with_airflow_awareness(
+            &reqs,
+            opts.bed_width_mm,
+            opts.bed_depth_mm,
+            10.0,
+            &layout_hint,
+        )?;
         for pl in placed {
             if let Some(rp) = raw_parts.get_mut(pl.index) {
                 rp.analysis.plate_id = pl.plate_id;
@@ -1457,6 +1554,103 @@ pub fn analyze_and_plan_build(
             }
         }
     }
+
+    // Solve final coupled 4-fan & airduct plan using actual placed geometry, occlusion & left-edge distance
+    let placed_xyzh: Vec<(i32, f64, f64, f64, f64, f64)> = raw_parts
+        .iter()
+        .map(|rp| {
+            let cx = 0.5 * opts.bed_width_mm + rp.analysis.dx_mm;
+            let cy = 0.5 * opts.bed_depth_mm + rp.analysis.dy_mm;
+            (
+                rp.analysis.plate_id,
+                cx,
+                cy,
+                rp.analysis.dims_mm[0],
+                rp.analysis.dims_mm[1],
+                rp.analysis.dims_mm[2],
+            )
+        })
+        .collect();
+    let right_airflow_occluded = detect_right_airflow_occlusion(&placed_xyzh);
+    let min_part_x_mm = raw_parts
+        .iter()
+        .map(|rp| 0.5 * opts.bed_width_mm + rp.analysis.dx_mm - 0.5 * rp.analysis.dims_mm[0])
+        .fold(f64::INFINITY, f64::min);
+
+    let final_airflow = solve_airflow_control_plan(&AirflowSolveParams {
+        material_id: &mat_key,
+        bed_temp_c: Some(bed_temp_c),
+        nozzle_diameter_mm: noz,
+        layer_height_mm: lh,
+        footprint_diag_mm: max_footprint_diag_mm.max(10.0),
+        part_height_mm: max_part_height_mm.max(1.0),
+        min_layer_time_s: est_min_layer_time_s
+            .is_finite()
+            .then_some(est_min_layer_time_s),
+        max_overhang_deg,
+        has_long_bridge,
+        structural_load_bearing: true,
+        part_min_x_mm: min_part_x_mm.is_finite().then_some(min_part_x_mm),
+        right_airflow_occluded,
+        bed_width_mm: opts.bed_width_mm,
+        max_chamber_temp_c: hw.printer.max_chamber_temp_c,
+        airduct_architecture: hw.printer.airduct_architecture,
+        has_right_filtration_mode: hw.printer.has_right_filtration_mode,
+        has_aux_fan: hw.printer.has_aux_fan,
+        supports_left_aux_fan: hw.printer.supports_left_aux_fan,
+        left_aux_fan_installed: hw.left_aux_fan_installed,
+        external_exhaust_installed: hw.external_exhaust_kit,
+        ventobox_replaces_left_aux: hw.ventobox_replaces_left_aux,
+        enclosure_state: &hw.enclosure_state,
+        ambient: Some(&ambient),
+    })?;
+
+    // Refresh per-part warping safety factor if final airflow adjusted aux/exhaust fan speeds
+    if (final_airflow.slicer_additional_cooling_fan_speed_pct - aux_fan).abs() > 0.5
+        || (final_airflow.exhaust_fan_pct - exhaust_fan).abs() > 0.5
+    {
+        for rp in &mut raw_parts {
+            let fp_diag = rp.analysis.dims_mm[0]
+                .hypot(rp.analysis.dims_mm[1])
+                .max(1.0);
+            if let Ok(wr) = solve_warping_risk_budget(
+                &mat_key,
+                &bed_type,
+                fp_diag,
+                rp.analysis.dims_mm[2],
+                2.0,
+                wall_loops,
+                infill_frac,
+                final_airflow.slicer_additional_cooling_fan_speed_pct,
+                final_airflow.exhaust_fan_pct,
+                Some(bed_temp_c),
+                Some(bed_temp_c),
+                &rp.analysis.recommended_brim,
+                rp.analysis.recommended_brim_width_mm,
+                0.10,
+                Some(&ambient),
+            ) {
+                rp.analysis.warping_sf = (wr.safety_factor * 100.0).round() / 100.0;
+            }
+        }
+    }
+
+    // Re-evaluate interlayer adhesion with the final solved auxiliary fan speed
+    let mut final_ila_p = InterlayerAdhesionWindowParams::default_for(&mat_key);
+    final_ila_p.nozzle_temp_c = Some(nozzle_temp_c);
+    final_ila_p.bed_temp_c = Some(bed_temp_c);
+    final_ila_p.bed_type = &bed_type;
+    final_ila_p.layer_height_mm = lh;
+    final_ila_p.nozzle_diameter_mm = noz;
+    final_ila_p.line_width_mm = spd_p.outer_wall_line_width_mm;
+    final_ila_p.fan_min_pct = Some(final_airflow.part_fan_min_pct);
+    final_ila_p.fan_max_pct = Some(final_airflow.part_fan_max_pct);
+    final_ila_p.aux_fan_pct = final_airflow.slicer_additional_cooling_fan_speed_pct;
+    final_ila_p.wall_loops = wall_loops;
+    final_ila_p.infill_pattern = &opts.infill_pattern;
+    final_ila_p.infill_density = infill_frac;
+    final_ila_p.ambient = Some(&ambient);
+    let ila_rep = solve_interlayer_adhesion_window(&final_ila_p).unwrap_or(ila_rep);
 
     let mut plate_titles = opts.plate_titles.clone();
     for rp in &raw_parts {
@@ -1482,6 +1676,7 @@ pub fn analyze_and_plan_build(
     );
 
     let mut warnings = hw_compat.warnings;
+    warnings.extend(final_airflow.warnings.iter().cloned());
     for rp in &raw_parts {
         if !rp.analysis.is_manifold_oriented {
             warnings.push(format!(
@@ -1491,9 +1686,14 @@ pub fn analyze_and_plan_build(
         }
     }
 
-    let close_fan_layers =
-        (srf_rep.close_fan_first_layers.max(1) as usize).max(ila_rep.no_cooling_first_layers);
-    let full_fan_layer = (srf_rep.full_fan_speed_layer.max(1) as usize).max(close_fan_layers + 1);
+    let close_fan_layers = (srf_rep.close_fan_first_layers.max(1) as usize)
+        .max(ila_rep.no_cooling_first_layers)
+        .max(final_airflow.close_fan_first_layers);
+    let full_fan_layer = (srf_rep.full_fan_speed_layer.max(1) as usize)
+        .max(close_fan_layers + 1)
+        .max(final_airflow.full_fan_speed_layer);
+    let close_aux_fan_layers = close_fan_layers.max(final_airflow.close_aux_fan_first_layers);
+    let aux_fan_full_layer = full_fan_layer.max(final_airflow.aux_fan_full_speed_layer);
     let fan_cooling_layer_time_s = if fil_type.contains("PETG") { 15 } else { 12 };
     let pa_k = if mat_key == "bambu_petg_cf" {
         0.027
@@ -1528,12 +1728,19 @@ pub fn analyze_and_plan_build(
         bed_temp_c,
         flow_ratio,
         max_volumetric_speed_mm3s: (mvs * 10.0).round() / 10.0,
-        fan_min_pct: fan_min.round(),
-        fan_max_pct: fan_max.round(),
-        overhang_fan_pct: overhang_fan.round(),
+        fan_min_pct: final_airflow.part_fan_min_pct.round(),
+        fan_max_pct: final_airflow.part_fan_max_pct.round(),
+        overhang_fan_pct: overhang_fan.max(final_airflow.overhang_fan_pct).round(),
         overhang_fan_threshold,
-        aux_fan_pct: aux_fan,
-        exhaust_fan_pct: exhaust_fan,
+        aux_fan_pct: final_airflow.slicer_additional_cooling_fan_speed_pct,
+        first_x_layer_fan_speed_pct: final_airflow.slicer_first_x_layer_fan_speed_pct,
+        exhaust_fan_pct: final_airflow.exhaust_fan_pct,
+        complete_print_exhaust_fan_pct: final_airflow.complete_print_exhaust_fan_pct,
+        activate_air_filtration: final_airflow.activate_air_filtration,
+        temperature_vitrification_c: final_airflow.temperature_vitrification_c,
+        chamber_temperature_target_c: final_airflow.chamber_temperature_target_c,
+        close_aux_fan_first_layers: close_aux_fan_layers,
+        aux_fan_full_speed_layer: aux_fan_full_layer,
         requires_hardened_nozzle: mat_prof.fiber_volume_fraction > 0.0,
         no_cooling_first_layers: close_fan_layers,
         full_fan_speed_layer: full_fan_layer,
@@ -1712,6 +1919,7 @@ pub fn analyze_and_plan_build(
         plate_titles,
         filament,
         process,
+        airflow: final_airflow,
         parts,
         warnings,
     })

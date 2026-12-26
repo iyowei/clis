@@ -100,6 +100,8 @@ pub struct PrintDispatchReport {
     pub expected_slots: Vec<ExpectedFilamentSlot>,
     pub telemetry: Option<PrinterTelemetry>,
     pub ams_check: Option<AmsCrossCheckResult>,
+    #[serde(default)]
+    pub airduct_warnings: Vec<String>,
     pub upload: Option<FtpsUploadResult>,
     pub mqtt_command: Option<Value>,
     pub dispatched: bool,
@@ -480,6 +482,7 @@ pub fn dispatch_print(
             expected_slots: summary.expected_slots,
             telemetry: None,
             ams_check: None,
+            airduct_warnings: Vec::new(),
             upload: None,
             mqtt_command: None,
             dispatched: false,
@@ -542,6 +545,7 @@ pub fn dispatch_print(
             expected_slots: summary.expected_slots,
             telemetry: None,
             ams_check: None,
+            airduct_warnings: Vec::new(),
             upload: None,
             mqtt_command: Some(preview_cmd),
             dispatched: false,
@@ -584,6 +588,7 @@ pub fn dispatch_print(
             expected_slots: summary.expected_slots,
             telemetry: Some(telemetry.clone()),
             ams_check: None,
+            airduct_warnings: Vec::new(),
             upload: None,
             mqtt_command: None,
             dispatched: false,
@@ -612,6 +617,35 @@ pub fn dispatch_print(
         None
     };
 
+    let mut airduct_warnings: Vec<String> = Vec::new();
+    for slot in &summary.expected_slots {
+        let fam = crate::physics::airflow::classify_airflow_polymer_family(&slot.filament_type);
+        if let Some(ch_t) = telemetry.chamber_temper_c {
+            if crate::physics::airflow::is_low_tg_cooling_material(fam) && ch_t >= 38.0 {
+                airduct_warnings.push(format!(
+                    "LIVE_CHAMBER_HEAT_CREEP_WARN: live chamber temp {ch_t:.1}C >= 38C for {fam} (verify M145 P0 cooling mode or vent lid)"
+                ));
+            } else if crate::physics::airflow::is_high_temp_chamber_material(fam) && ch_t < 35.0 {
+                airduct_warnings.push(format!(
+                    "LIVE_CHAMBER_PREHEAT_ADVISORY: live chamber temp {ch_t:.1}C < 35C for {fam} (preheat bed 10-15 min in M145 P1 chamber retention mode)"
+                ));
+            }
+        }
+        if let Some(ref mode) = telemetry.airduct_mode {
+            if matches!(fam, "PLA" | "PLA-CF") && mode == "chamber_retention" {
+                airduct_warnings.push(format!(
+                    "LIVE_AIRDUCT_MODE_WARN: printer currently in chamber_retention mode for {fam}; verify start G-code switches to M145 P0 cooling mode"
+                ));
+            } else if crate::physics::airflow::is_high_temp_chamber_material(fam)
+                && mode == "cooling"
+            {
+                airduct_warnings.push(format!(
+                    "LIVE_AIRDUCT_MODE_WARN: printer currently in cooling mode for {fam}; verify start G-code switches to M145 P1 chamber retention mode"
+                ));
+            }
+        }
+    }
+
     if let Some(ref ac) = ams_check
         && !ac.passed
         && !opts.force_ams
@@ -630,6 +664,7 @@ pub fn dispatch_print(
             expected_slots: summary.expected_slots,
             telemetry: Some(telemetry),
             ams_check: Some(ac.clone()),
+            airduct_warnings,
             upload: None,
             mqtt_command: None,
             dispatched: false,
@@ -723,6 +758,7 @@ pub fn dispatch_print(
         expected_slots: summary.expected_slots,
         telemetry: Some(telemetry),
         ams_check,
+        airduct_warnings,
         upload: Some(upload),
         mqtt_command: Some(mqtt_cmd),
         dispatched: true,

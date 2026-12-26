@@ -21,6 +21,10 @@ use serde_json::Value;
 
 use crate::archive::context::ThreeMFArchiveContext;
 use crate::geometry::geom_common::{cross3, norm3, sub3};
+use crate::physics::airflow::{
+    FIRST_X_LAYER_AUX_FAN_MAX_PCT, LEFT_AUX_OUTLET_SAFE_CLEARANCE_MM,
+    classify_airflow_polymer_family, is_high_temp_chamber_material, is_low_tg_cooling_material,
+};
 use crate::physics::materials::{MetalStickiness, classify_material_metal_stickiness};
 use crate::physics::round_n;
 use crate::rules::fix_actions::{FixAction, build_fix_actions};
@@ -107,6 +111,8 @@ pub struct PanoramicStaticReport {
     pub pillowing: Option<PillowingBudget>,
     pub elephant_foot_decisions: BTreeMap<i64, ElephantFootDecision>,
     pub checked_gates: Vec<String>,
+    #[serde(default)]
+    pub audited_object_ids: BTreeSet<i64>,
 }
 
 fn parse_f_val(val: Option<&Value>) -> Option<f64> {
@@ -1139,7 +1145,7 @@ pub fn audit_panoramic_3mf_static(
     }
 
     // ------------------------------------------------------------------
-    // 6. TML-01
+    // 6. TML-01 (global + object/part smuggling check)
     // ------------------------------------------------------------------
     checked.push("TML-01".to_string());
     let tl_type = ps
@@ -1152,6 +1158,27 @@ pub fn audit_panoramic_3mf_static(
         failures.push(
             "TML-01: 高粘附耗材且无擦料塔时严禁开启 timelapse_type='smooth' (每层停靠废料槽拍照必诱发流涎挂丝与层间热断层, 请改用 'traditional')".to_string(),
         );
+    }
+    for (&oid, om) in &ctx.model_settings.objects {
+        if let Some(ot) = om.own_meta.get("timelapse_type") {
+            let otl = ot.trim().to_ascii_lowercase();
+            if (otl == "1" || otl == "smooth") && has_high_stick_used && !prime_on {
+                failures.push(format!(
+                    "TML-01: object:{oid}({}) 偷开 timelapse_type={ot:?} (高粘附耗材无擦料塔严禁 smooth 延时)",
+                    name_for(oid)
+                ));
+            }
+        }
+    }
+    for &(ref lbl, _o, _e, pm) in &part_scopes {
+        if let Some(pt) = pm.get("timelapse_type") {
+            let ptl = pt.trim().to_ascii_lowercase();
+            if (ptl == "1" || ptl == "smooth") && has_high_stick_used && !prime_on {
+                failures.push(format!(
+                    "TML-01: {lbl} 偷开 timelapse_type={pt:?} (高粘附耗材无擦料塔严禁 smooth 延时)"
+                ));
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1275,7 +1302,7 @@ pub fn audit_panoramic_3mf_static(
     }
 
     // ------------------------------------------------------------------
-    // 9. VFA-01
+    // 9. VFA-01 (global + object + part + LCR per-object exhaustive check)
     // ------------------------------------------------------------------
     checked.push("VFA-01".to_string());
     let ow_nums: Vec<f64> = as_list_exact(ps.get("outer_wall_speed"))
@@ -1292,9 +1319,43 @@ pub fn audit_panoramic_3mf_static(
             ));
         }
     }
+    let mut check_vfa_local = |scope_lbl: &str, ex_slot: usize, m: &BTreeMap<String, String>| {
+        if slot_is_cf(ex_slot) {
+            return;
+        }
+        if let Some(raw_v) = m.get("outer_wall_speed") {
+            let local_max = raw_v
+                .split(',')
+                .filter_map(parse_f_str)
+                .filter(|&v| v > 0.0)
+                .fold(f64::NEG_INFINITY, f64::max);
+            if local_max.is_finite()
+                && (COREXY_2GT_VFA_BAND_MM_S.0..=COREXY_2GT_VFA_BAND_MM_S.1).contains(&local_max)
+            {
+                warnings.push(format!(
+                    "VFA-01: {scope_lbl} 非哑光纯料 outer_wall_speed={local_max} mm/s 落入 CoreXY 2GT 步进谐波敏感带 [{}, {}] mm/s",
+                    COREXY_2GT_VFA_BAND_MM_S.0, COREXY_2GT_VFA_BAND_MM_S.1
+                ));
+            }
+        }
+    };
+    for (&oid, om) in &ctx.model_settings.objects {
+        let ex_o = obj_extruder.get(&oid).copied().unwrap_or(1);
+        check_vfa_local(
+            &format!("object:{oid}({})", name_for(oid)),
+            ex_o,
+            &om.own_meta,
+        );
+    }
+    for &(ref lbl, _o, ex_p, pm) in &part_scopes {
+        check_vfa_local(lbl, ex_p, pm);
+    }
+    for &(ref lbl, _o, ex_r, rm) in &lcr_scopes {
+        check_vfa_local(lbl, ex_r, rm);
+    }
 
     // ------------------------------------------------------------------
-    // 10. EFC-01
+    // 10. EFC-01 (global + object + part exhaustive check)
     // ------------------------------------------------------------------
     checked.push("EFC-01".to_string());
     let g_efc = parse_f_val(ps.get("elefant_foot_compensation")).unwrap_or(0.0);
@@ -1305,17 +1366,49 @@ pub fn audit_panoramic_3mf_static(
                 .and_then(|s| parse_f_str(s))
                 .unwrap_or(0.0)
                 > 1e-6
+                || om.parts.iter().any(|p| {
+                    p.meta
+                        .get("elefant_foot_compensation")
+                        .and_then(|s| parse_f_str(s))
+                        .unwrap_or(0.0)
+                        > 1e-6
+                })
         });
     if any_efc_pos {
         for (&oid, mesh) in &ctx.object_bed_meshes {
-            let om_e = ctx.model_settings.objects.get(&oid).map(|o| &o.own_meta);
-            let eff_efc = if let Some(s) = om_e.and_then(|m| m.get("elefant_foot_compensation")) {
+            let om_obj = ctx.model_settings.objects.get(&oid);
+            let om_e = om_obj.map(|o| &o.own_meta);
+            let mut efc_cands: Vec<(String, f64)> = Vec::new();
+            let obj_efc = if let Some(s) = om_e.and_then(|m| m.get("elefant_foot_compensation")) {
                 parse_f_str(s)
             } else {
                 Some(g_efc)
             };
-            let Some(eff_v) = eff_efc else { continue };
-            if eff_v <= 1e-6 {
+            if let Some(ev) = obj_efc
+                && ev > 1e-6
+            {
+                efc_cands.push((format!("object_id={oid} ({:?})", name_for(oid)), ev));
+            }
+            if let Some(obj_ref) = om_obj {
+                for part in &obj_ref.parts {
+                    if let Some(ev) = part
+                        .meta
+                        .get("elefant_foot_compensation")
+                        .and_then(|s| parse_f_str(s))
+                        && ev > 1e-6
+                    {
+                        efc_cands.push((
+                            format!(
+                                "object_id={oid}/part:{} ({:?})",
+                                part.part_id,
+                                name_for(oid)
+                            ),
+                            ev,
+                        ));
+                    }
+                }
+            }
+            if efc_cands.is_empty() {
                 continue;
             }
             let eff_lh = om_e
@@ -1324,14 +1417,15 @@ pub fn audit_panoramic_3mf_static(
                 .unwrap_or(g_lh);
             let dec = solve_elephant_foot_decision(&mesh.verts, &mesh.tris, eff_lh, 0.80);
             let (lo_e, hi_e) = dec.allowed_efc_window_mm;
-            if (eff_v < lo_e - 1e-6 || eff_v > hi_e + 1e-6)
-                && (strict_cad_bottom_chamfer_efc || hi_e > 0.0)
-            {
-                failures.push(format!(
-                    "EFC-01: object_id={oid} ({:?}) elefant_foot_compensation={eff_v} mm 越出网格决策窗 [{lo_e}, {hi_e}] mm ({})",
-                    name_for(oid),
-                    dec.rationale
-                ));
+            for (scope_lbl, eff_v) in efc_cands {
+                if (eff_v < lo_e - 1e-6 || eff_v > hi_e + 1e-6)
+                    && (strict_cad_bottom_chamfer_efc || hi_e > 0.0)
+                {
+                    failures.push(format!(
+                        "EFC-01: {scope_lbl} elefant_foot_compensation={eff_v} mm 越出网格决策窗 [{lo_e}, {hi_e}] mm ({})",
+                        dec.rationale
+                    ));
+                }
             }
             efc_decisions.insert(oid, dec);
         }
@@ -1783,6 +1877,226 @@ pub fn audit_panoramic_3mf_static(
         }
     }
 
+    // ------------------------------------------------------------------
+    // 15. AIRDUCT-01..04: Adaptive Dual-Mode Airduct & Left-Aux Fan Coherence
+    // ------------------------------------------------------------------
+    checked.push("AIRDUCT-01".to_string());
+    checked.push("AIRDUCT-02".to_string());
+    checked.push("AIRDUCT-03".to_string());
+    checked.push("AIRDUCT-04".to_string());
+    let printer_model_u = ps
+        .get("printer_model")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let printer_sid_u = ps
+        .get("printer_settings_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let start_gcode_s = ps
+        .get("machine_start_gcode")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let is_adaptive_airduct = printer_model_u.contains("P2S")
+        || printer_sid_u.contains("P2S")
+        || printer_model_u.contains("H2D")
+        || printer_sid_u.contains("H2D")
+        || (start_gcode_s.contains("M145 P0") && start_gcode_s.contains("M145 P1"));
+
+    let vitrif_list = as_list_exact(ps.get("temperature_vitrification"));
+    let chamber_temp_list = as_list_exact(ps.get("chamber_temperatures"));
+    let first_x_aux_list = as_list_exact(ps.get("first_x_layer_fan_speed"));
+    let add_aux_list = as_list_exact(ps.get("additional_cooling_fan_speed"));
+    let close_aux_list = as_list_exact(ps.get("close_additional_fan_first_x_layers"));
+    let full_aux_list = as_list_exact(ps.get("additional_fan_full_speed_layer"));
+    let mut max_used_aux_speed = 0.0_f64;
+
+    for &ex in &used_extruders {
+        let idx0 = ex.saturating_sub(1);
+        let ft_ex = fil_types.get(idx0).map(String::as_str).unwrap_or("PETG-CF");
+        let fam = classify_airflow_polymer_family(ft_ex);
+        let fsnap = ctx.filament_settings.get(&ex);
+
+        // AIRDUCT-01: temperature_vitrification controls P2S M145 P0 vs M145 P1 mode switch
+        if is_adaptive_airduct
+            && let Some(raw_v) = vitrif_list.get(idx0)
+            && let Some(v_c) = parse_f_str(raw_v)
+        {
+            if matches!(fam, "PLA" | "PLA-CF" | "PVA") && v_c > 50.0 + 1e-6 {
+                failures.push(format!(
+                    "AIRDUCT-01: 槽 {ex} ({ft_ex}) temperature_vitrification={v_c:.0}°C > 50°C, 将导致 P2S/自适应风道误入腔温保持模式 (M145 P1) 无法吸入外部冷风引发热蠕变堵头 (请设为 45°C)"
+                ));
+            } else if fam == "TPU" && v_c > 50.0 + 1e-6 {
+                warnings.push(format!(
+                    "AIRDUCT-01: 槽 {ex} ({ft_ex}) temperature_vitrification={v_c:.0}°C > 50°C 将进入腔温保持模式 (M145 P1), 若长时打印出现挤出软化打滑建议降至 <= 40°C"
+                ));
+            } else if !is_low_tg_cooling_material(fam) && v_c <= 50.0 + 1e-6 {
+                failures.push(format!(
+                    "AIRDUCT-01: 槽 {ex} ({ft_ex}) temperature_vitrification={v_c:.0}°C <= 50°C, 将导致 P2S/自适应风道误入冷却模式 (M145 P0) 吸入冷风诱发热冲击翘曲 (请设 >= 55°C)"
+                ));
+            }
+            if let Some(fs) = fsnap
+                && let Some(fs_v) = fs.get("temperature_vitrification")
+                && let Some(fs_num) = parse_f_val(Some(fs_v))
+                && (fs_num - v_c).abs() > 0.5
+            {
+                failures.push(format!(
+                    "AIRDUCT-01: 槽 {ex} filament_settings_{ex}.config temperature_vitrification={fs_num:.0}°C 与 project_settings={v_c:.0}°C 双载体分裂"
+                ));
+            }
+        }
+
+        // AIRDUCT-02: chamber_temperatures >= 40 switches P2S to sealed 100%-filter mode without M142 P6 exhaust cooling
+        if is_adaptive_airduct
+            && let Some(raw_ct) = chamber_temp_list.get(idx0)
+            && let Some(ct_c) = parse_f_str(raw_ct)
+        {
+            if is_high_temp_chamber_material(fam) && ct_c < 40.0 - 1e-6 {
+                failures.push(format!(
+                    "AIRDUCT-02: 槽 {ex} 高温工程料 ({ft_ex}) chamber_temperatures={ct_c:.0}°C < 40°C, 将导致 P2S 启动宏落入 PETG 分支下发 M142 P6 (30~40°C 自动猛抽外排降温) 诱发翘曲层裂 (请设 50..60°C)"
+                ));
+            } else if matches!(fam, "PLA" | "PLA-CF" | "PVA" | "TPU") && ct_c >= 40.0 - 1e-6 {
+                failures.push(format!(
+                    "AIRDUCT-02: 槽 {ex} 低温料 ({ft_ex}) chamber_temperatures={ct_c:.0}°C >= 40°C, 将强锁 P2S 进入腔温保持模式 (M145 P1) 导致热蠕变堵头 (请设 0°C)"
+                ));
+            } else if matches!(fam, "PETG" | "PETG-CF") && ct_c >= 40.0 - 1e-6 {
+                failures.push(format!(
+                    "AIRDUCT-02: 槽 {ex} 中温料 ({ft_ex}) chamber_temperatures={ct_c:.0}°C >= 40°C, 将导致 P2S 跳过 M142 P6 自动外排控温使腔温蓄热超过 42°C 软化粘嘴 (请设 0°C)"
+                ));
+            }
+            if let Some(fs) = fsnap
+                && let Some(fs_v) = fs.get("chamber_temperatures")
+                && let Some(fs_num) = parse_f_val(Some(fs_v))
+                && (fs_num - ct_c).abs() > 0.5
+            {
+                failures.push(format!(
+                    "AIRDUCT-02: 槽 {ex} filament_settings_{ex}.config chamber_temperatures={fs_num:.0}°C 与 project_settings={ct_c:.0}°C 双载体分裂"
+                ));
+            }
+        }
+
+        // AIRDUCT-03: first_x_layer_fan_speed feeds P2S M106 P10 (left aux) even under M145 P1
+        if let Some(raw_fx) = first_x_aux_list.get(idx0)
+            && let Some(fx_pct) = parse_f_str(raw_fx)
+        {
+            if !is_low_tg_cooling_material(fam) && fx_pct > 1e-6 {
+                failures.push(format!(
+                    "AIRDUCT-03: 槽 {ex} ({ft_ex}) first_x_layer_fan_speed={fx_pct:.0}% > 0%, P2S 换层宏将在首层向 M106 P10 左辅助风扇直吹冷风引发首层翘边/脱床 (须置 0%)"
+                ));
+            } else if fx_pct > FIRST_X_LAYER_AUX_FAN_MAX_PCT + 10.0 + 1e-6 {
+                failures.push(format!(
+                    "AIRDUCT-03: 槽 {ex} ({ft_ex}) first_x_layer_fan_speed={fx_pct:.0}% > 50% (首层辅扇过高易致首层卷边, 推荐 0% 或 <= {FIRST_X_LAYER_AUX_FAN_MAX_PCT:.0}%)"
+                ));
+            }
+            if let Some(fs) = fsnap
+                && let Some(fs_v) = fs.get("first_x_layer_fan_speed")
+                && let Some(fs_num) = parse_f_val(Some(fs_v))
+                && (fs_num - fx_pct).abs() > 0.5
+            {
+                failures.push(format!(
+                    "AIRDUCT-03: 槽 {ex} filament_settings_{ex}.config first_x_layer_fan_speed={fs_num:.0}% 与 project_settings={fx_pct:.0}% 双载体分裂"
+                ));
+            }
+        }
+
+        let aux_spd = add_aux_list
+            .get(idx0)
+            .and_then(|s| parse_f_str(s))
+            .unwrap_or(0.0);
+        if aux_spd > max_used_aux_speed {
+            max_used_aux_speed = aux_spd;
+        }
+        if aux_spd > 1e-6
+            && let (Some(c_aux), Some(f_aux)) = (
+                close_aux_list.get(idx0).and_then(|s| parse_f_str(s)),
+                full_aux_list.get(idx0).and_then(|s| parse_f_str(s)),
+            )
+            && f_aux > 0.0
+            && f_aux < c_aux - 1e-6
+        {
+            failures.push(format!(
+                "AIRDUCT-03: 槽 {ex} ({ft_ex}) additional_fan_full_speed_layer={f_aux:.0} < close_additional_fan_first_x_layers={c_aux:.0} (辅扇爬坡层序倒置)"
+            ));
+        }
+    }
+
+    // AIRDUCT-04: Left auxiliary outlet proximity advisory when active aux cooling > 30%
+    let is_open_frame_no_aux = printer_model_u.contains("A1")
+        || printer_sid_u.contains("A1")
+        || printer_model_u.contains("MK4")
+        || printer_sid_u.contains("MK4");
+    if max_used_aux_speed > 30.0 + 1e-6 && !is_open_frame_no_aux {
+        let bed_w_air = {
+            let mut max_x = 0.0_f64;
+            if let Some(pa) = ps.get("printable_area").and_then(Value::as_array) {
+                for pt in pa {
+                    if let Some(s) = pt.as_str()
+                        && let Some((xs, _)) = s.split_once('x')
+                        && let Ok(xv) = xs.trim().parse::<f64>()
+                    {
+                        max_x = max_x.max(xv);
+                    }
+                }
+            }
+            if max_x > 10.0 { max_x } else { 256.0 }
+        };
+        let plate_ids_air: Vec<i32> = ctx
+            .model_settings
+            .plates
+            .keys()
+            .map(|&p| p as i32)
+            .collect();
+        let centers_air =
+            crate::builder::layout::compute_plate_centers(&plate_ids_air, bed_w_air, bed_w_air);
+        let mut insts_by_oid_air: BTreeMap<i64, Vec<[f64; 3]>> = BTreeMap::new();
+        for (_inst_idx, oid_i, _oname, mesh) in &ctx.object_instance_meshes {
+            if let Some((mn, _mx)) = mesh.bbox() {
+                insts_by_oid_air.entry(*oid_i).or_default().push(mn);
+            }
+        }
+        for (&pid64, oids) in &plate_objs {
+            let pid = pid64 as i32;
+            let cx_plate = centers_air
+                .get(&pid)
+                .map(|c| c.0)
+                .unwrap_or(0.5 * bed_w_air);
+            let plate_x0 = cx_plate - 0.5 * bed_w_air;
+            let mut consumed_air: BTreeMap<i64, usize> = BTreeMap::new();
+            for &oid in oids {
+                if let Some(mns) = insts_by_oid_air.get(&oid) {
+                    let c_i = *consumed_air.get(&oid).unwrap_or(&0);
+                    if let Some(&mn) = mns.get(c_i) {
+                        consumed_air.insert(oid, c_i + 1);
+                        let local_x = mn[0] - plate_x0;
+                        if local_x.is_finite()
+                            && (-5.0..LEFT_AUX_OUTLET_SAFE_CLEARANCE_MM).contains(&local_x)
+                        {
+                            warnings.push(format!(
+                                "AIRDUCT-04: 盘 {pid} 对象 {:?} 最左边界 X={local_x:.1} mm < {LEFT_AUX_OUTLET_SAFE_CLEARANCE_MM:.0} mm 且辅助风扇={max_used_aux_speed:.0}% > 30%, 如已装左辅助风扇建议右移避开直吹口或限速 <= 30%",
+                                name_for(oid)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let audited_object_ids: BTreeSet<i64> = ctx
+        .model_settings
+        .objects
+        .iter()
+        .filter(|(oid, om)| {
+            !om.is_modifier_only
+                && ctx
+                    .object_bed_meshes
+                    .get(oid)
+                    .is_some_and(|m| !m.tris.is_empty())
+        })
+        .map(|(&oid, _)| oid)
+        .collect();
+
     let dedup_fail = dedup_preserve(failures);
     let dedup_warn = dedup_preserve(warnings);
     let fix_actions = build_fix_actions(&dedup_fail, &dedup_warn);
@@ -1794,5 +2108,6 @@ pub fn audit_panoramic_3mf_static(
         pillowing: Some(plw_rep),
         elephant_foot_decisions: efc_decisions,
         checked_gates: checked,
+        audited_object_ids,
     }
 }

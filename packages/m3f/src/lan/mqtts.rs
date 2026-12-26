@@ -65,6 +65,13 @@ pub struct PrinterTelemetry {
     pub cooling_fan_pct: Option<i32>,
     pub aux_fan_pct: Option<i32>,
     pub chamber_fan_pct: Option<i32>,
+    /// Bambu P2S / H2D adaptive airduct mode (`"cooling"` for `modeCur=0` / `M145 P0`,
+    /// `"chamber_retention"` for `modeCur=1` / `M145 P1`).
+    #[serde(default)]
+    pub airduct_mode: Option<String>,
+    /// Optional left auxiliary cooling fan speed (`M106 P10` / `airduct` part id 10, 0..100%).
+    #[serde(default)]
+    pub left_aux_fan_pct: Option<i32>,
     pub ams_humidity: Option<i32>,
     pub ams_trays: Vec<AmsTrayStatus>,
     pub hms_codes: Vec<String>,
@@ -802,6 +809,33 @@ pub fn parse_bambu_telemetry(
         }
     }
 
+    let airduct_obj = print_obj
+        .get("device")
+        .and_then(|d| d.get("airduct"))
+        .or_else(|| print_obj.get("airduct"));
+    let airduct_mode = airduct_obj
+        .and_then(|a| val_i32(a.get("modeCur")))
+        .and_then(|m| match m {
+            0 => Some("cooling".to_string()),
+            1 => Some("chamber_retention".to_string()),
+            _ => None,
+        });
+    let left_aux_from_parts = airduct_obj
+        .and_then(|a| a.get("parts"))
+        .and_then(|p| p.as_array())
+        .and_then(|parts| {
+            parts.iter().find_map(|part| {
+                let id = val_i32(part.get("id"))?;
+                if id == 10 {
+                    bambu_fan_to_pct(part.get("state").or_else(|| part.get("speed")))
+                } else {
+                    None
+                }
+            })
+        });
+    let left_aux_fan_pct =
+        left_aux_from_parts.or_else(|| bambu_fan_to_pct(print_obj.get("left_aux_fan_speed")));
+
     PrinterTelemetry {
         serial: serial.to_string(),
         gcode_state: print_obj
@@ -826,6 +860,8 @@ pub fn parse_bambu_telemetry(
         cooling_fan_pct: bambu_fan_to_pct(print_obj.get("cooling_fan_speed")),
         aux_fan_pct: bambu_fan_to_pct(print_obj.get("big_fan1_speed")),
         chamber_fan_pct: bambu_fan_to_pct(print_obj.get("big_fan2_speed")),
+        airduct_mode,
+        left_aux_fan_pct,
         ams_humidity,
         ams_trays,
         hms_codes,

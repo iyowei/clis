@@ -34,6 +34,18 @@ pub struct LayoutRequestItem {
     pub brim_mm: f64,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AirflowLayoutHint {
+    /// Physical mounting side of the standard auxiliary cooling fan (`"right"`, `"left"`, `"none"`).
+    pub aux_fan_side: String,
+    /// Whether active left-auxiliary cooling (`M106 P10`) will blow during this job.
+    pub left_aux_active: bool,
+    /// Minimum X clearance (mm) to keep from left edge when `left_aux_active` is true and bed room allows.
+    pub left_outlet_safe_clearance_mm: f64,
+    /// Per-item cooling priority `(height_mm, max_overhang_deg)` keyed by `LayoutRequestItem::index`.
+    pub part_metrics: BTreeMap<usize, (f64, f64)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PlacedItem {
     pub index: usize,
@@ -52,6 +64,27 @@ pub fn pack_items_into_plates(
     bed_depth_mm: f64,
     clearance_mm: f64,
 ) -> Result<Vec<PlacedItem>, String> {
+    pack_items_with_airflow_awareness(
+        items,
+        bed_width_mm,
+        bed_depth_mm,
+        clearance_mm,
+        &AirflowLayoutHint::default(),
+    )
+}
+
+/// Wind-aware multi-plate packer: preserves compact shelf packing while
+/// 1) placing shorter / steeper-overhang parts on the windward side of a single right aux fan
+///    so tall walls do not shadow smaller cooling-critical parts, and
+/// 2) nudging a plate group slightly rightward away from the left auxiliary outlet (`X < 35 mm`)
+///    when left-side active cooling is enabled and right-side margin permits.
+pub fn pack_items_with_airflow_awareness(
+    items: &[LayoutRequestItem],
+    bed_width_mm: f64,
+    bed_depth_mm: f64,
+    clearance_mm: f64,
+    hint: &AirflowLayoutHint,
+) -> Result<Vec<PlacedItem>, String> {
     if items.is_empty() {
         return Err("no parts provided to layout".to_string());
     }
@@ -63,7 +96,7 @@ pub fn pack_items_into_plates(
     let max_w = usable_x1 - usable_x0;
     let max_d = usable_y1 - usable_y0;
 
-    // Single item: center cleanly on Plate 1 (maximizes thermal uniformity & avoids cutter zone)
+    // Single item: center cleanly on Plate 1 (or nudge slightly away from left outlet if very wide & left aux active)
     if items.len() == 1 {
         let it = &items[0];
         let eff_w = it.width_mm + 2.0 * it.brim_mm;
@@ -74,20 +107,48 @@ pub fn pack_items_into_plates(
                 it.name, it.width_mm, it.depth_mm, it.brim_mm, bed_width_mm, bed_depth_mm
             ));
         }
+        let mut dx = 0.0;
+        if hint.left_aux_active && hint.left_outlet_safe_clearance_mm > margin {
+            let centered_x0 = 0.5 * bed_width_mm - 0.5 * eff_w;
+            if centered_x0 < hint.left_outlet_safe_clearance_mm {
+                let needed = hint.left_outlet_safe_clearance_mm - centered_x0;
+                let max_shift = (usable_x1 - (0.5 * bed_width_mm + 0.5 * eff_w)).max(0.0);
+                dx = needed.min(max_shift);
+            }
+        }
         return Ok(vec![PlacedItem {
             index: it.index,
             plate_id: 1,
-            dx_mm: 0.0,
+            dx_mm: (dx * 100.0).round() / 100.0,
             dy_mm: 0.0,
         }]);
     }
 
-    // Sort tallest depth first for compact shelf packing, tie-breaking by original index
+    // Sort tallest depth first for compact shelf packing; when right-side aux fan is active,
+    // break depth ties by placing taller parts leftward (higher X gets shorter/steeper-overhang parts
+    // on the windward right side so tall parts don't shadow cooling-critical pieces).
     let mut order: Vec<usize> = (0..items.len()).collect();
+    let right_wind = hint.aux_fan_side.eq_ignore_ascii_case("right");
     order.sort_by(|&a, &b| {
         let da = items[a].depth_mm + 2.0 * items[a].brim_mm;
         let db = items[b].depth_mm + 2.0 * items[b].brim_mm;
-        db.total_cmp(&da).then_with(|| a.cmp(&b))
+        let depth_cmp = if right_wind && (da - db).abs() <= 15.0 {
+            let (ha, oa) = hint
+                .part_metrics
+                .get(&items[a].index)
+                .copied()
+                .unwrap_or((0.0, 0.0));
+            let (hb, ob) = hint
+                .part_metrics
+                .get(&items[b].index)
+                .copied()
+                .unwrap_or((0.0, 0.0));
+            // Taller & lower-overhang goes first (left), shorter / steeper-overhang goes right (windward)
+            hb.total_cmp(&ha).then_with(|| oa.total_cmp(&ob))
+        } else {
+            db.total_cmp(&da)
+        };
+        depth_cmp.then_with(|| a.cmp(&b))
     });
 
     // Place items onto plates using deterministic shelf packing; center each plate's group afterwards
@@ -147,16 +208,32 @@ pub fn pack_items_into_plates(
             .or_insert((x0, x1, y0, y1));
     }
 
+    let mut plate_shift_x: BTreeMap<i32, f64> = BTreeMap::new();
+    for (&pid, &(bx0, bx1, _, _)) in &plate_bounds {
+        let group_w = bx1 - bx0;
+        let mut shift = 0.0;
+        if hint.left_aux_active && hint.left_outlet_safe_clearance_mm > margin {
+            let centered_x0 = 0.5 * bed_width_mm - 0.5 * group_w;
+            if centered_x0 < hint.left_outlet_safe_clearance_mm {
+                let needed = hint.left_outlet_safe_clearance_mm - centered_x0;
+                let max_shift = (usable_x1 - (0.5 * bed_width_mm + 0.5 * group_w)).max(0.0);
+                shift = needed.min(max_shift);
+            }
+        }
+        plate_shift_x.insert(pid, shift);
+    }
+
     let mut placed: Vec<PlacedItem> = raw_placements
         .into_iter()
         .map(|(index, pid, cx, cy, _, _)| {
             let (bx0, bx1, by0, by1) = plate_bounds[&pid];
             let group_cx = 0.5 * (bx0 + bx1);
             let group_cy = 0.5 * (by0 + by1);
+            let shift = plate_shift_x.get(&pid).copied().unwrap_or(0.0);
             PlacedItem {
                 index,
                 plate_id: pid,
-                dx_mm: ((cx - group_cx) * 100.0).round() / 100.0,
+                dx_mm: ((cx - group_cx + shift) * 100.0).round() / 100.0,
                 dy_mm: ((cy - group_cy) * 100.0).round() / 100.0,
             }
         })
@@ -164,6 +241,33 @@ pub fn pack_items_into_plates(
 
     placed.sort_by_key(|p| p.index);
     Ok(placed)
+}
+
+/// Detect whether any part on a plate is wind-shadowed from a right-side auxiliary fan (`X = bed_width`)
+/// by another part placed to its right with overlapping Y span and comparable/taller height.
+#[must_use]
+pub fn detect_right_airflow_occlusion(
+    parts_xyzh: &[(i32, f64, f64, f64, f64, f64)], // (plate_id, cx, cy, w, d, h)
+) -> bool {
+    for (i, &(pid_a, cxa, cya, wa, da, ha)) in parts_xyzh.iter().enumerate() {
+        let ax1 = cxa + 0.5 * wa;
+        let ay0 = cya - 0.5 * da;
+        let ay1 = cya + 0.5 * da;
+        for (j, &(pid_b, cxb, cyb, wb, db, hb)) in parts_xyzh.iter().enumerate() {
+            if i == j || pid_a != pid_b {
+                continue;
+            }
+            let bx0 = cxb - 0.5 * wb;
+            let by0 = cyb - 0.5 * db;
+            let by1 = cyb + 0.5 * db;
+            let y_overlap = (ay1.min(by1) - ay0.max(by0)).max(0.0);
+            let min_d = da.min(db).max(1.0);
+            if bx0 >= ax1 - 5.0 && y_overlap >= 0.30 * min_d && hb >= 0.65 * ha {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]

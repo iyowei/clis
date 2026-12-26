@@ -2128,9 +2128,15 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
                     tone: Tone::Command,
                 },
                 Row {
-                    left: "chamber / hdt / ambient",
+                    left: "airflow / chamber",
                     arg: None,
-                    desc: "仓温热蠕变、热变形温差与环境温湿",
+                    desc: "风道模式、四风扇协同(含左辅助)与仓温",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "hdt / ambient",
+                    arg: None,
+                    desc: "热变形温差余量与环境温湿度快照",
                     tone: Tone::Command,
                 },
             ],
@@ -2299,9 +2305,15 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
                     tone: Tone::Command,
                 },
                 Row {
-                    left: "chamber / hdt / ambient",
+                    left: "airflow / chamber",
                     arg: None,
-                    desc: "Chamber thermal, HDT margin & ambient",
+                    desc: "Airduct mode, 4-fan (left-aux) & chamber",
+                    tone: Tone::Command,
+                },
+                Row {
+                    left: "hdt / ambient",
+                    arg: None,
+                    desc: "HDT service margin & ambient climate",
                     tone: Tone::Command,
                 },
             ],
@@ -3544,6 +3556,18 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
                     tone: Tone::Flag,
                 },
                 Row {
+                    left: "--left-aux-fan",
+                    arg: Some("<on|off>"),
+                    desc: "声明是否加装左辅助风扇 (M106 P10)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--exhaust-kit",
+                    arg: Some("<on|off>"),
+                    desc: "声明是否启用外排风扇/管道套件",
+                    tone: Tone::Flag,
+                },
+                Row {
                     left: "--json",
                     arg: None,
                     desc: "输出确定性 JSON",
@@ -3654,6 +3678,18 @@ pub fn render_help_styled(topic: HelpTopic, lang: Lang, color: bool) -> String {
                     left: "--profile",
                     arg: Some("<name>"),
                     desc: "Named profile (default: default)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--left-aux-fan",
+                    arg: Some("<on|off>"),
+                    desc: "Declare optional left aux fan (M106 P10)",
+                    tone: Tone::Flag,
+                },
+                Row {
+                    left: "--exhaust-kit",
+                    arg: Some("<on|off>"),
+                    desc: "Declare external exhaust fan/duct kit",
                     tone: Tone::Flag,
                 },
                 Row {

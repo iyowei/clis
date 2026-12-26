@@ -242,6 +242,9 @@ pub enum HardwareAction {
         hotend: String,
         plate: String,
         enclosure: Option<String>,
+        left_aux_fan: Option<bool>,
+        exhaust_kit: Option<bool>,
+        ventobox_replaces_left_aux: Option<bool>,
     },
     Use {
         profile: String,
@@ -285,6 +288,9 @@ pub struct BuildArgs {
     pub profile: Option<String>,
     pub context: Option<PathBuf>,
     pub enclosure: Option<String>,
+    pub left_aux_fan: Option<bool>,
+    pub exhaust_kit: Option<bool>,
+    pub ventobox_replaces_left_aux: Option<bool>,
     pub material: String,
     pub stock_key: Option<String>,
     pub bed_type: String,
@@ -403,6 +409,13 @@ pub struct SolveArgs {
     pub intent: String,
     pub enclosure_state: String,
     pub enclosure_explicit: bool,
+    pub min_layer_time_s: Option<f64>,
+    pub part_min_x_mm: Option<f64>,
+    pub right_occluded: bool,
+    pub has_long_bridge: bool,
+    pub left_aux_fan: Option<bool>,
+    pub exhaust_kit: Option<bool>,
+    pub ventobox_replaces_left_aux: Option<bool>,
     pub offline: bool,
 }
 
@@ -442,6 +455,13 @@ impl Default for SolveArgs {
             intent: "functional_indoor".into(),
             enclosure_state: "enclosed_exhaust_100".into(),
             enclosure_explicit: false,
+            min_layer_time_s: None,
+            part_min_x_mm: None,
+            right_occluded: false,
+            has_long_bridge: false,
+            left_aux_fan: None,
+            exhaust_kit: None,
+            ventobox_replaces_left_aux: None,
             offline: false,
         }
     }
@@ -553,6 +573,20 @@ fn parse_date_opt(val: &str, flag: &str, lang: Lang, json: bool) -> Result<Naive
             json,
         )
     })
+}
+
+fn parse_bool_toggle(val: &str, flag: &str, lang: Lang, json: bool) -> Result<bool, CliError> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" | "enable" | "enabled" => Ok(true),
+        "0" | "false" | "off" | "no" | "disable" | "disabled" => Ok(false),
+        _ => Err(CliError::invalid_arg(
+            lang.pick(
+                &format!("{flag} 需要 on/off 或 true/false, 收到: {val}"),
+                &format!("{flag} requires on/off or true/false, got: {val}"),
+            ),
+            json,
+        )),
+    }
 }
 
 /// Extract global flags (`--json`, `--lang`, `-j/--jobs`, `-h/--help`, `-V/--version`)
@@ -1354,6 +1388,9 @@ fn parse_build_sub(
         profile: None,
         context: None,
         enclosure: None,
+        left_aux_fan: None,
+        exhaust_kit: None,
+        ventobox_replaces_left_aux: None,
         material: "PETG-CF".into(),
         stock_key: None,
         bed_type: "Engineering Plate".into(),
@@ -1417,6 +1454,23 @@ fn parse_build_sub(
             "--profile" => b.profile = Some(take_v(&mut i)?),
             "--context" => b.context = Some(PathBuf::from(take_v(&mut i)?)),
             "--enclosure" => b.enclosure = Some(take_v(&mut i)?),
+            "--left-aux-fan" => {
+                let v = take_v(&mut i)?;
+                b.left_aux_fan = Some(parse_bool_toggle(&v, "--left-aux-fan", lang, json)?);
+            }
+            "--exhaust-kit" => {
+                let v = take_v(&mut i)?;
+                b.exhaust_kit = Some(parse_bool_toggle(&v, "--exhaust-kit", lang, json)?);
+            }
+            "--ventobox-replaces-left-aux" => {
+                let v = take_v(&mut i)?;
+                b.ventobox_replaces_left_aux = Some(parse_bool_toggle(
+                    &v,
+                    "--ventobox-replaces-left-aux",
+                    lang,
+                    json,
+                )?);
+            }
             "--step-tolerance" => {
                 let v = take_v(&mut i)?;
                 b.step_tolerance_mm = parse_f64_opt(&v, "--step-tolerance", lang, json)?;
@@ -1796,6 +1850,33 @@ fn parse_solve_sub(
                 s.enclosure_state = take_v(&mut i)?;
                 s.enclosure_explicit = true;
             }
+            "--min-layer-time" => {
+                let v = take_v(&mut i)?;
+                s.min_layer_time_s = Some(parse_f64_opt(&v, "--min-layer-time", lang, json)?);
+            }
+            "--part-min-x" => {
+                let v = take_v(&mut i)?;
+                s.part_min_x_mm = Some(parse_f64_opt(&v, "--part-min-x", lang, json)?);
+            }
+            "--right-occluded" if inline_v.is_none() => s.right_occluded = true,
+            "--long-bridge" if inline_v.is_none() => s.has_long_bridge = true,
+            "--left-aux-fan" => {
+                let v = take_v(&mut i)?;
+                s.left_aux_fan = Some(parse_bool_toggle(&v, "--left-aux-fan", lang, json)?);
+            }
+            "--exhaust-kit" => {
+                let v = take_v(&mut i)?;
+                s.exhaust_kit = Some(parse_bool_toggle(&v, "--exhaust-kit", lang, json)?);
+            }
+            "--ventobox-replaces-left-aux" => {
+                let v = take_v(&mut i)?;
+                s.ventobox_replaces_left_aux = Some(parse_bool_toggle(
+                    &v,
+                    "--ventobox-replaces-left-aux",
+                    lang,
+                    json,
+                )?);
+            }
             "--offline" if inline_v.is_none() => s.offline = true,
             _ => {
                 if a.starts_with('-') {
@@ -1816,8 +1897,8 @@ fn parse_solve_sub(
     if s.solver.is_empty() {
         return Err(CliError::invalid_arg(
             lang.pick(
-                "solve 需要指定求解器名称 (initial-layer-flow|bridge|vlh-safe-speed|overhang-cooling|interlayer-adhesion|safe-speed|scarf-seam|warping|tipping|delamination|buildup|chamber|hdt|ambient)",
-                "solve requires a solver name (initial-layer-flow|bridge|vlh-safe-speed|overhang-cooling|interlayer-adhesion|safe-speed|scarf-seam|warping|tipping|delamination|buildup|chamber|hdt|ambient)",
+                "solve 需要指定求解器名称 (initial-layer-flow|bridge|vlh-safe-speed|overhang-cooling|interlayer-adhesion|safe-speed|scarf-seam|warping|tipping|delamination|buildup|chamber|airflow|hdt|ambient)",
+                "solve requires a solver name (initial-layer-flow|bridge|vlh-safe-speed|overhang-cooling|interlayer-adhesion|safe-speed|scarf-seam|warping|tipping|delamination|buildup|chamber|airflow|hdt|ambient)",
             ),
             json,
         ));
@@ -1960,6 +2041,9 @@ fn parse_hardware_sub(
             let mut hotend: Option<String> = None;
             let mut plate: Option<String> = None;
             let mut enclosure: Option<String> = None;
+            let mut left_aux_fan: Option<bool> = None;
+            let mut exhaust_kit: Option<bool> = None;
+            let mut ventobox_replaces_left_aux: Option<bool> = None;
             let mut i = 0;
             while i < rest.len() {
                 let a = rest[i].as_str();
@@ -1980,6 +2064,23 @@ fn parse_hardware_sub(
                     "--hotend" => hotend = Some(take_v(&mut i)?),
                     "--plate" | "--bed-type" => plate = Some(take_v(&mut i)?),
                     "--enclosure" => enclosure = Some(take_v(&mut i)?),
+                    "--left-aux-fan" => {
+                        let v = take_v(&mut i)?;
+                        left_aux_fan = Some(parse_bool_toggle(&v, "--left-aux-fan", lang, json)?);
+                    }
+                    "--exhaust-kit" => {
+                        let v = take_v(&mut i)?;
+                        exhaust_kit = Some(parse_bool_toggle(&v, "--exhaust-kit", lang, json)?);
+                    }
+                    "--ventobox-replaces-left-aux" => {
+                        let v = take_v(&mut i)?;
+                        ventobox_replaces_left_aux = Some(parse_bool_toggle(
+                            &v,
+                            "--ventobox-replaces-left-aux",
+                            lang,
+                            json,
+                        )?);
+                    }
                     _ => return Err(reject_unknown(a, lang, json)),
                 }
                 i += 1;
@@ -1990,8 +2091,8 @@ fn parse_hardware_sub(
             let (Some(printer), Some(hotend), Some(plate)) = (printer, hotend, plate) else {
                 return Err(CliError::invalid_arg(
                     lang.pick(
-                        "用法: m3f hardware set --printer <id> --hotend <id> --plate <id> [--profile <name>]",
-                        "usage: m3f hardware set --printer <id> --hotend <id> --plate <id> [--profile <name>]",
+                        "用法: m3f hardware set --printer <id> --hotend <id> --plate <id> [--profile <name>] [--left-aux-fan on|off] [--exhaust-kit on|off]",
+                        "usage: m3f hardware set --printer <id> --hotend <id> --plate <id> [--profile <name>] [--left-aux-fan on|off] [--exhaust-kit on|off]",
                     ),
                     json,
                 ));
@@ -2003,6 +2104,9 @@ fn parse_hardware_sub(
                     hotend,
                     plate,
                     enclosure,
+                    left_aux_fan,
+                    exhaust_kit,
+                    ventobox_replaces_left_aux,
                 },
             }))
         }
