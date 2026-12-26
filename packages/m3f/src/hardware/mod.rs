@@ -6,9 +6,9 @@ pub mod gui_form;
 pub mod store;
 
 pub use catalog::{
-    BuildPlateSpec, ChamberType, GluePolicy, HotendFlowClass, HotendSpec, KinematicsType,
-    NozzleMaterial, PrinterSpec, builtin_hotends, builtin_plates, builtin_printers, find_hotend,
-    find_plate, find_printer, infer_hotend_from_baseline,
+    AirductArchitecture, BuildPlateSpec, ChamberType, GluePolicy, HotendFlowClass, HotendSpec,
+    KinematicsType, NozzleMaterial, PrinterSpec, builtin_hotends, builtin_plates, builtin_printers,
+    find_hotend, find_plate, find_printer, infer_hotend_from_baseline,
 };
 pub use gui_form::{
     FormMode, FormOutcome, FormRequest, FormSubmission, RunningFormServer, can_launch_gui_window,
@@ -154,6 +154,9 @@ mod tests {
         let pl = find_plate(plate, &[]).unwrap();
         ResolvedHardware {
             enclosure_state: p.default_enclosure_state.clone(),
+            left_aux_fan_installed: p.default_left_aux_fan_installed,
+            external_exhaust_kit: p.default_external_exhaust_kit,
+            ventobox_replaces_left_aux: false,
             printer: p,
             hotend: h,
             plate: pl,

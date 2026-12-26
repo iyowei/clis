@@ -95,6 +95,12 @@ pub struct FormSubmission {
     #[serde(default)]
     pub enclosure_state: Option<String>,
     #[serde(default)]
+    pub left_aux_fan_installed: Option<bool>,
+    #[serde(default)]
+    pub external_exhaust_kit: Option<bool>,
+    #[serde(default)]
+    pub ventobox_replaces_left_aux: Option<bool>,
+    #[serde(default)]
     pub print_intent: Option<String>,
     #[serde(default)]
     pub ironing_scenario: Option<String>,
@@ -676,6 +682,16 @@ pub fn run_gui_form(
         } else {
             sub.profile_name.trim().to_string()
         };
+        let left_aux = sub
+            .left_aux_fan_installed
+            .unwrap_or(printer.default_left_aux_fan_installed)
+            && printer.supports_left_aux_fan;
+        let exhaust_kit = sub
+            .external_exhaust_kit
+            .unwrap_or(printer.default_external_exhaust_kit)
+            && printer.has_exhaust_fan;
+        let ventobox =
+            sub.ventobox_replaces_left_aux.unwrap_or(false) && printer.supports_left_aux_fan;
         store.profiles.insert(
             pname.clone(),
             SavedHardwareProfile {
@@ -683,6 +699,9 @@ pub fn run_gui_form(
                 hotend_id: hotend.id.clone(),
                 plate_id: plate.id.clone(),
                 enclosure_state: Some(enc.clone()),
+                left_aux_fan_installed: Some(left_aux),
+                external_exhaust_kit: Some(exhaust_kit),
+                ventobox_replaces_left_aux: Some(ventobox),
                 notes: "configured via m3f popup form".into(),
             },
         );
@@ -693,6 +712,9 @@ pub fn run_gui_form(
             hotend,
             plate,
             enclosure_state: enc,
+            left_aux_fan_installed: left_aux,
+            external_exhaust_kit: exhaust_kit,
+            ventobox_replaces_left_aux: ventobox,
             source: format!("saved profile '{pname}' (popup form)"),
         });
     }
@@ -929,6 +951,21 @@ button {{
       <select id="hotendSel"></select>
       <label for="plateSel" id="lblPlate"></label>
       <select id="plateSel"></select>
+      <div id="airflowBox" class="qbox" style="margin-top:12px;margin-bottom:0">
+        <div class="qtitle" id="lblAirflow"></div>
+        <label class="chk" id="wrapLeftAux">
+          <input type="checkbox" id="chkLeftAux" />
+          <span id="lblLeftAux"></span>
+        </label>
+        <label class="chk" id="wrapExhaustKit">
+          <input type="checkbox" id="chkExhaustKit" />
+          <span id="lblExhaustKit"></span>
+        </label>
+        <label class="chk" id="wrapVentobox">
+          <input type="checkbox" id="chkVentobox" />
+          <span id="lblVentobox"></span>
+        </label>
+      </div>
       <div class="specs" id="specSummary"></div>
       <div class="compat-warn" id="compatWarn" role="status" aria-live="polite"></div>
     </div>
@@ -978,6 +1015,10 @@ document.getElementById("lblEnclosure").textContent = t("封箱与排风状态",
 document.getElementById("lblPrinter").textContent = t("打印机机型", "3D Printer");
 document.getElementById("lblHotend").textContent = t("热端 / 喷嘴规格", "Hotend / Nozzle");
 document.getElementById("lblPlate").textContent = t("打印板类型", "Build Plate");
+document.getElementById("lblAirflow").textContent = t("机箱风道与风扇选配 (P2S / 封箱机型)", "Chamber Airduct & Fan Accessories");
+document.getElementById("lblLeftAux").textContent = t("已加装左（辅助）冷却风扇 (M106 P10)", "Left Auxiliary Part Cooling Fan Installed (M106 P10)");
+document.getElementById("lblExhaustKit").textContent = t("已启用外排风扇 / 外排管道套件 (M106 P3 / M142)", "External Exhaust Fan / Duct Kit Enabled (M106 P3 / M142)");
+document.getElementById("lblVentobox").textContent = t("过滤/外排模块占用左辅助风扇接口 (ventobox_replace_aux1_fan_flag)", "Filtration/Exhaust Module Replaces Left Aux Fan Slot");
 document.getElementById("lanHeading").textContent = t("局域网直连打印凭据 (可选 · 单独 0600 落盘 ~/.config/m3f/lan_printer.json)", "LAN Direct Print Credentials (Optional · isolated 0600 ~/.config/m3f/lan_printer.json)");
 document.getElementById("lanNote").textContent = t("仅用于 `m3f print --mode lan` / `m3f watch` (须在打印机屏幕开启 LAN Only + Developer Mode; 留空则跳过)。", "Only needed for `m3f print --mode lan` / `m3f watch` (requires LAN Only + Developer Mode on printer; leave blank to skip).");
 document.getElementById("lblLanHost").textContent = t("打印机局域网 IP / 主机名", "Printer LAN IP / Host");
@@ -1001,6 +1042,9 @@ encSel.options[3].textContent = t("开放式龙门机 (无封箱)", "Open-frame 
 const printerSel = document.getElementById("printerSel");
 const hotendSel = document.getElementById("hotendSel");
 const plateSel = document.getElementById("plateSel");
+const chkLeftAux = document.getElementById("chkLeftAux");
+const chkExhaustKit = document.getElementById("chkExhaustKit");
+const chkVentobox = document.getElementById("chkVentobox");
 
 document.getElementById("kbdHint").textContent = t("快捷键: ⌘/Ctrl + Enter 确认 · Esc 取消", "Shortcuts: Cmd/Ctrl+Enter Confirm · Esc Cancel");
 
@@ -1071,9 +1115,16 @@ if (STATE.current) {{
   if (STATE.current.hotend_id) hotendSel.value = STATE.current.hotend_id;
   if (STATE.current.plate_id) plateSel.value = STATE.current.plate_id;
   if (STATE.current.enclosure_state) encSel.value = STATE.current.enclosure_state;
+  const pCur = STATE.printers.find(x => x.id === printerSel.value) || STATE.printers[0];
+  chkLeftAux.checked = STATE.current.left_aux_fan_installed ?? !!(pCur && pCur.default_left_aux_fan_installed);
+  chkExhaustKit.checked = STATE.current.external_exhaust_kit ?? !!(pCur && pCur.default_external_exhaust_kit);
+  chkVentobox.checked = !!STATE.current.ventobox_replaces_left_aux;
 }} else {{
   const p0 = STATE.printers.find(x => x.id === printerSel.value);
   if (p0 && p0.default_enclosure_state) encSel.value = p0.default_enclosure_state;
+  chkLeftAux.checked = !!(p0 && p0.default_left_aux_fan_installed);
+  chkExhaustKit.checked = !!(p0 && p0.default_external_exhaust_kit);
+  chkVentobox.checked = false;
 }}
 
 function refreshSpecs() {{
@@ -1108,8 +1159,17 @@ function refreshSpecs() {{
   }});
   const cw = document.getElementById("compatWarn");
   const warns = [];
+  const airflowBox = document.getElementById("airflowBox");
+  const showAirflow = !!(p.supports_left_aux_fan || p.has_exhaust_fan);
+  airflowBox.classList.toggle("hidden", !showAirflow);
+  document.getElementById("wrapLeftAux").classList.toggle("hidden", !p.supports_left_aux_fan);
+  document.getElementById("wrapVentobox").classList.toggle("hidden", !p.supports_left_aux_fan);
+  document.getElementById("wrapExhaustKit").classList.toggle("hidden", !p.has_exhaust_fan);
   if (p.chamber_type === "open_frame" && encSel.value.startsWith("enclosed")) {{
     warns.push(t("所选机型为开放式无封箱结构, 建议将封箱状态切换为「开放式龙门机」。", "Selected printer is open-frame; enclosed state does not match physical chamber."));
+  }}
+  if (p.supports_left_aux_fan && chkLeftAux.checked && chkVentobox.checked) {{
+    warns.push(t("左辅助风扇与过滤/外排模块占用同一接口 (ventobox_replace_aux1_fan_flag), 启用占用后左辅助风扇将在固件层被强制关闭。", "Left auxiliary fan shares the slot with the filtration/exhaust module; firmware disables M106 P10 when replaced."));
   }}
   if (warns.length > 0) {{
     cw.textContent = warns.join(" ");
@@ -1119,12 +1179,18 @@ function refreshSpecs() {{
   }}
 }}
 encSel.addEventListener("change", refreshSpecs);
+chkLeftAux.addEventListener("change", refreshSpecs);
+chkExhaustKit.addEventListener("change", refreshSpecs);
+chkVentobox.addEventListener("change", refreshSpecs);
 printerSel.addEventListener("change", () => {{
   const p = STATE.printers.find(x => x.id === printerSel.value);
-  if (p && p.default_enclosure_state) {{
-    if (p.chamber_type === "open_frame" || encSel.value === "open_frame" || !STATE.current) {{
+  if (p) {{
+    if (p.default_enclosure_state && (p.chamber_type === "open_frame" || encSel.value === "open_frame" || !STATE.current)) {{
       encSel.value = p.default_enclosure_state;
     }}
+    chkLeftAux.checked = !!p.default_left_aux_fan_installed;
+    chkExhaustKit.checked = !!p.default_external_exhaust_kit;
+    chkVentobox.checked = false;
   }}
   refreshSpecs();
 }});
@@ -1241,6 +1307,9 @@ document.getElementById("m3fForm").addEventListener("submit", async (e) => {{
     hotend_id: hotendSel.value,
     plate_id: plateSel.value,
     enclosure_state: encSel.value,
+    left_aux_fan_installed: chkLeftAux.checked,
+    external_exhaust_kit: chkExhaustKit.checked,
+    ventobox_replaces_left_aux: chkVentobox.checked,
     print_intent: null,
     ironing_scenario: null,
     allow_uncalibrated_trial: false,

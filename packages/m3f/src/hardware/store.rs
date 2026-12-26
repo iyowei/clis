@@ -31,6 +31,16 @@ pub struct SavedHardwareProfile {
     pub plate_id: String,
     #[serde(default)]
     pub enclosure_state: Option<String>,
+    /// Whether an optional left auxiliary part-cooling fan (`M106 P10`, e.g. P2S) is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_aux_fan_installed: Option<bool>,
+    /// Whether the external chamber exhaust fan/duct kit (`M106 P3` / `M142`) is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_exhaust_kit: Option<bool>,
+    /// Mirrors Bambu P2S firmware flag `ventobox_replace_aux1_fan_flag`: when `true`, the left
+    /// auxiliary fan channel (`M106 P10`) is replaced by a filtration/exhaust module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ventobox_replaces_left_aux: Option<bool>,
     #[serde(default)]
     pub notes: String,
 }
@@ -67,6 +77,12 @@ pub struct ProjectHardwareFile {
     #[serde(default)]
     pub enclosure_state: Option<String>,
     #[serde(default)]
+    pub left_aux_fan_installed: Option<bool>,
+    #[serde(default)]
+    pub external_exhaust_kit: Option<bool>,
+    #[serde(default)]
+    pub ventobox_replaces_left_aux: Option<bool>,
+    #[serde(default)]
     pub profile: Option<String>,
 }
 
@@ -77,9 +93,29 @@ pub struct ResolvedHardware {
     pub hotend: HotendSpec,
     pub plate: BuildPlateSpec,
     pub enclosure_state: String,
+    /// Effective left auxiliary fan (`M106 P10`) hardware installation state.
+    #[serde(default)]
+    pub left_aux_fan_installed: bool,
+    /// Effective external exhaust fan/duct (`M106 P3` / `M142`) installation state.
+    #[serde(default)]
+    pub external_exhaust_kit: bool,
+    /// Effective `ventobox_replace_aux1_fan_flag` state (disables left aux `M106 P10` when true).
+    #[serde(default)]
+    pub ventobox_replaces_left_aux: bool,
     /// Provenance string describing where this hardware config came from
     /// (e.g. `cli_flags`, `profile:default`, `project:.m3f.json`, `project:docs/print_readiness.json`).
     pub source: String,
+}
+
+impl ResolvedHardware {
+    /// Returns `true` when the machine physically has an active left auxiliary cooling fan
+    /// (`M106 P10`) that is not displaced by a Ventobox / filtration module.
+    #[must_use]
+    pub fn effective_left_aux_available(&self) -> bool {
+        self.printer.supports_left_aux_fan
+            && self.left_aux_fan_installed
+            && !self.ventobox_replaces_left_aux
+    }
 }
 
 /// Explicit CLI / manifest overrides passed to hardware resolution.
@@ -90,6 +126,9 @@ pub struct HardwareResolveRequest<'a> {
     pub plate: Option<&'a str>,
     pub nozzle_diameter_mm: Option<f64>,
     pub enclosure_state: Option<&'a str>,
+    pub left_aux_fan_installed: Option<bool>,
+    pub external_exhaust_kit: Option<bool>,
+    pub ventobox_replaces_left_aux: Option<bool>,
     pub profile_name: Option<&'a str>,
     pub context_path: Option<&'a Path>,
     pub project_hint_dir: Option<&'a Path>,
@@ -170,13 +209,17 @@ fn find_project_m3f_json(start: &Path) -> Option<PathBuf> {
     None
 }
 
-type ProjectHardwareHints = (
-    Option<PrinterSpec>,
-    Option<HotendSpec>,
-    Option<BuildPlateSpec>,
-    Option<String>,
-    Option<String>,
-);
+#[derive(Default)]
+struct ProjectHardwareHints {
+    printer: Option<PrinterSpec>,
+    hotend: Option<HotendSpec>,
+    plate: Option<BuildPlateSpec>,
+    enclosure: Option<String>,
+    left_aux: Option<bool>,
+    exhaust_kit: Option<bool>,
+    ventobox_replaces_left_aux: Option<bool>,
+    source: Option<String>,
+}
 
 fn load_project_hardware_hints(
     context_path: Option<&Path>,
@@ -204,6 +247,9 @@ fn load_project_hardware_hints(
             .as_deref()
             .and_then(|s| find_plate(s, &store.custom_plates));
         let mut enc = cfg.enclosure_state.clone();
+        let mut left_aux = cfg.left_aux_fan_installed;
+        let mut exhaust_kit = cfg.external_exhaust_kit;
+        let mut ventobox = cfg.ventobox_replaces_left_aux;
         if let Some(ref prof_name) = cfg.profile
             && let Some(saved) = store.profiles.get(prof_name)
         {
@@ -219,15 +265,27 @@ fn load_project_hardware_hints(
             if enc.is_none() {
                 enc = saved.enclosure_state.clone();
             }
+            if left_aux.is_none() {
+                left_aux = saved.left_aux_fan_installed;
+            }
+            if exhaust_kit.is_none() {
+                exhaust_kit = saved.external_exhaust_kit;
+            }
+            if ventobox.is_none() {
+                ventobox = saved.ventobox_replaces_left_aux;
+            }
         }
         if p.is_some() || h.is_some() || pl.is_some() {
-            return (
-                p,
-                h,
-                pl,
-                enc,
-                Some(format!("project:{}", m3f_json.display())),
-            );
+            return ProjectHardwareHints {
+                printer: p,
+                hotend: h,
+                plate: pl,
+                enclosure: enc,
+                left_aux,
+                exhaust_kit,
+                ventobox_replaces_left_aux: ventobox,
+                source: Some(format!("project:{}", m3f_json.display())),
+            };
         }
     }
 
@@ -253,18 +311,33 @@ fn load_project_hardware_hints(
             .get("enclosure_state")
             .and_then(Value::as_str)
             .map(str::to_string);
+        let left_aux = manifest
+            .shop_floor_context
+            .get("left_aux_fan_installed")
+            .and_then(Value::as_bool);
+        let exhaust_kit = manifest
+            .shop_floor_context
+            .get("external_exhaust_kit")
+            .and_then(Value::as_bool);
+        let ventobox = manifest
+            .shop_floor_context
+            .get("ventobox_replaces_left_aux")
+            .and_then(Value::as_bool);
         if p.is_some() || h.is_some() || pl.is_some() {
-            return (
-                p,
-                h,
-                pl,
-                enc,
-                Some(format!("readiness:{}", rpath.display())),
-            );
+            return ProjectHardwareHints {
+                printer: p,
+                hotend: h,
+                plate: pl,
+                enclosure: enc,
+                left_aux,
+                exhaust_kit,
+                ventobox_replaces_left_aux: ventobox,
+                source: Some(format!("readiness:{}", rpath.display())),
+            };
         }
     }
 
-    (None, None, None, None, None)
+    ProjectHardwareHints::default()
 }
 
 /// Resolve machine hardware strictly without silent single-printer hardcoding.
@@ -283,6 +356,9 @@ pub fn resolve_hardware_profile(
     let mut hotend: Option<HotendSpec> = None;
     let mut plate: Option<BuildPlateSpec> = None;
     let mut enclosure: Option<String> = None;
+    let mut left_aux: Option<bool> = req.left_aux_fan_installed;
+    let mut exhaust_kit: Option<bool> = req.external_exhaust_kit;
+    let mut ventobox: Option<bool> = req.ventobox_replaces_left_aux;
     let mut sources: Vec<String> = Vec::new();
 
     // Validate explicit flags immediately so typos never silently fall back
@@ -344,36 +420,58 @@ pub fn resolve_hardware_profile(
         if enclosure.is_none() {
             enclosure = saved.enclosure_state.clone();
         }
+        if left_aux.is_none() {
+            left_aux = saved.left_aux_fan_installed;
+        }
+        if exhaust_kit.is_none() {
+            exhaust_kit = saved.external_exhaust_kit;
+        }
+        if ventobox.is_none() {
+            ventobox = saved.ventobox_replaces_left_aux;
+        }
         sources.push(format!("profile:{pname}"));
     }
 
     // Layer 3: project-level `.m3f.json` or `docs/print_readiness.json`
     if printer.is_none() || hotend.is_none() || plate.is_none() {
-        let (pp, ph, ppl, penc, psrc) =
-            load_project_hardware_hints(req.context_path, req.project_hint_dir, &store);
+        let hints = load_project_hardware_hints(req.context_path, req.project_hint_dir, &store);
         let mut used_proj = false;
-        if printer.is_none() && pp.is_some() {
-            printer = pp;
+        if printer.is_none() && hints.printer.is_some() {
+            printer = hints.printer;
             used_proj = true;
         }
-        if hotend.is_none() && ph.is_some() {
-            hotend = ph;
+        if hotend.is_none() && hints.hotend.is_some() {
+            hotend = hints.hotend;
             used_proj = true;
         }
-        if plate.is_none() && ppl.is_some() {
-            plate = ppl;
+        if plate.is_none() && hints.plate.is_some() {
+            plate = hints.plate;
             used_proj = true;
         }
-        if enclosure.is_none() && penc.is_some() {
-            enclosure = penc;
+        if enclosure.is_none() && hints.enclosure.is_some() {
+            enclosure = hints.enclosure;
         }
-        if used_proj && let Some(s) = psrc {
+        if left_aux.is_none() && hints.left_aux.is_some() {
+            left_aux = hints.left_aux;
+        }
+        if exhaust_kit.is_none() && hints.exhaust_kit.is_some() {
+            exhaust_kit = hints.exhaust_kit;
+        }
+        if ventobox.is_none() && hints.ventobox_replaces_left_aux.is_some() {
+            ventobox = hints.ventobox_replaces_left_aux;
+        }
+        if used_proj && let Some(s) = hints.source {
             sources.push(s);
         }
     }
 
     // Layer 4: user's persisted default active profile
-    if (printer.is_none() || hotend.is_none() || plate.is_none())
+    if (printer.is_none()
+        || hotend.is_none()
+        || plate.is_none()
+        || left_aux.is_none()
+        || exhaust_kit.is_none()
+        || ventobox.is_none())
         && let Some(ref active_name) = store.active_profile
         && let Some(saved) = store.profiles.get(active_name)
     {
@@ -392,6 +490,15 @@ pub fn resolve_hardware_profile(
         }
         if enclosure.is_none() {
             enclosure = saved.enclosure_state.clone();
+        }
+        if left_aux.is_none() {
+            left_aux = saved.left_aux_fan_installed;
+        }
+        if exhaust_kit.is_none() {
+            exhaust_kit = saved.external_exhaust_kit;
+        }
+        if ventobox.is_none() {
+            ventobox = saved.ventobox_replaces_left_aux;
         }
         if used_active {
             sources.push(format!("active_profile:{active_name}"));
@@ -445,6 +552,11 @@ pub fn resolve_hardware_profile(
     let hotend = hotend.unwrap();
     let plate = plate.unwrap();
     let enclosure_state = enclosure.unwrap_or_else(|| printer.default_enclosure_state.clone());
+    let left_aux_fan_installed =
+        left_aux.unwrap_or(printer.default_left_aux_fan_installed) && printer.supports_left_aux_fan;
+    let external_exhaust_kit =
+        exhaust_kit.unwrap_or(printer.default_external_exhaust_kit) && printer.has_exhaust_fan;
+    let ventobox_replaces_left_aux = ventobox.unwrap_or(false) && printer.supports_left_aux_fan;
     let source = if sources.is_empty() {
         "resolved".to_string()
     } else {
@@ -456,6 +568,9 @@ pub fn resolve_hardware_profile(
         hotend,
         plate,
         enclosure_state,
+        left_aux_fan_installed,
+        external_exhaust_kit,
+        ventobox_replaces_left_aux,
         source,
     })))
 }
@@ -602,6 +717,9 @@ pub fn run_interactive_hardware_wizard(
         hotend_id: hotend.id.clone(),
         plate_id: plate.id.clone(),
         enclosure_state: Some(printer.default_enclosure_state.clone()),
+        left_aux_fan_installed: Some(printer.default_left_aux_fan_installed),
+        external_exhaust_kit: Some(printer.default_external_exhaust_kit),
+        ventobox_replaces_left_aux: Some(false),
         notes: String::new(),
     };
     store.profiles.insert(profile_name.to_string(), saved);
@@ -610,6 +728,9 @@ pub fn run_interactive_hardware_wizard(
 
     let resolved = ResolvedHardware {
         enclosure_state: printer.default_enclosure_state.clone(),
+        left_aux_fan_installed: printer.default_left_aux_fan_installed,
+        external_exhaust_kit: printer.default_external_exhaust_kit,
+        ventobox_replaces_left_aux: false,
         printer,
         hotend,
         plate,
@@ -745,6 +866,29 @@ pub fn format_hardware_summary(hw: &ResolvedHardware, lang: Lang, color: bool) -
                 lw,
                 color,
             ));
+            let duct_lbl = hw.printer.airduct_architecture.label_zh();
+            let left_aux_lbl = if !hw.printer.supports_left_aux_fan {
+                "不支持"
+            } else if hw.ventobox_replaces_left_aux {
+                "被过滤/外排模块占用 (关闭)"
+            } else if hw.left_aux_fan_installed {
+                "已加装 (M106 P10 可用)"
+            } else {
+                "未加装 (关闭)"
+            };
+            let exh_lbl = if !hw.printer.has_exhaust_fan {
+                "无"
+            } else if hw.external_exhaust_kit {
+                "已启用"
+            } else {
+                "未装外排套件"
+            };
+            lines.push(kv_line(
+                "风道与风扇",
+                &format!("{duct_lbl} · 左辅助: {left_aux_lbl} · 外排: {exh_lbl}"),
+                lw,
+                color,
+            ));
             lines.push(kv_line("配置来源", &hw.source, lw, color));
         }
         Lang::En => {
@@ -786,6 +930,29 @@ pub fn format_hardware_summary(hw: &ResolvedHardware, lang: Lang, color: bool) -
                     "{chm} (max {:.0}C) · state {enc_label} · max accel {:.0} mm/s2",
                     hw.printer.max_chamber_temp_c, hw.printer.max_accel_mm_s2
                 ),
+                lw,
+                color,
+            ));
+            let duct_lbl = hw.printer.airduct_architecture.label_en();
+            let left_aux_lbl = if !hw.printer.supports_left_aux_fan {
+                "unsupported"
+            } else if hw.ventobox_replaces_left_aux {
+                "replaced by filter/exhaust (off)"
+            } else if hw.left_aux_fan_installed {
+                "installed (M106 P10 active)"
+            } else {
+                "not installed (off)"
+            };
+            let exh_lbl = if !hw.printer.has_exhaust_fan {
+                "none"
+            } else if hw.external_exhaust_kit {
+                "enabled"
+            } else {
+                "no exhaust kit"
+            };
+            lines.push(kv_line(
+                "Airduct",
+                &format!("{duct_lbl} · Left aux: {left_aux_lbl} · Exhaust: {exh_lbl}"),
                 lw,
                 color,
             ));

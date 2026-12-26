@@ -73,6 +73,58 @@ impl ChamberType {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AirductArchitecture {
+    /// Open-frame printer with no chamber enclosure or airduct baffle.
+    OpenFrame,
+    /// Enclosed printer with fixed exhaust fan and optional single-side auxiliary fan.
+    #[default]
+    FixedExhaustAndAux,
+    /// Adaptive dual-mode airduct (`M145 P0` cooling external intake / `M145 P1` chamber-retention
+    /// internal filtration on right fan `P2`, optional left auxiliary fan `P10`, and `M142`/`P3` exhaust).
+    AdaptiveDualMode,
+}
+
+impl AirductArchitecture {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenFrame => "open_frame",
+            Self::FixedExhaustAndAux => "fixed_exhaust_and_aux",
+            Self::AdaptiveDualMode => "adaptive_dual_mode",
+        }
+    }
+
+    #[must_use]
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::OpenFrame => "开放式无风道",
+            Self::FixedExhaustAndAux => "固定排风 + 单侧辅助风道",
+            Self::AdaptiveDualMode => "自适应双模风道 (M145 冷却外吸 / 腔温保持内循环过滤)",
+        }
+    }
+
+    #[must_use]
+    pub const fn label_en(self) -> &'static str {
+        match self {
+            Self::OpenFrame => "Open-frame (no chamber airduct)",
+            Self::FixedExhaustAndAux => "Fixed exhaust + single-side auxiliary fan",
+            Self::AdaptiveDualMode => {
+                "Adaptive dual-mode airduct (M145 cooling intake / chamber-retention filtration)"
+            }
+        }
+    }
+}
+
+fn default_aux_fan_side() -> String {
+    "left".into()
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrinterSpec {
     pub id: String,
@@ -94,6 +146,24 @@ pub struct PrinterSpec {
     pub has_aux_fan: bool,
     pub has_auto_bed_leveling: bool,
     pub default_enclosure_state: String,
+    /// Airduct topology governing `M145` mode switching and multi-fan channel mapping.
+    #[serde(default)]
+    pub airduct_architecture: AirductArchitecture,
+    /// Whether the right fan (`M106 P2`) switches into internal filtration mode under `M145 P1`.
+    #[serde(default)]
+    pub has_right_filtration_mode: bool,
+    /// Whether the printer supports an optional left auxiliary part-cooling fan (`M106 P10`).
+    #[serde(default)]
+    pub supports_left_aux_fan: bool,
+    /// Physical mounting side of the standard auxiliary cooling fan (`"right"`, `"left"`, or `"none"`).
+    #[serde(default = "default_aux_fan_side")]
+    pub aux_fan_side: String,
+    /// Default installation state of the optional left auxiliary fan (`M106 P10`).
+    #[serde(default)]
+    pub default_left_aux_fan_installed: bool,
+    /// Default installation state of the external exhaust fan/duct kit (`M106 P3` / `M142`).
+    #[serde(default = "default_true_bool")]
+    pub default_external_exhaust_kit: bool,
     pub source: String,
 }
 
@@ -283,6 +353,12 @@ pub fn builtin_printers() -> Vec<PrinterSpec> {
             has_aux_fan: true,
             has_auto_bed_leveling: true,
             default_enclosure_state: "enclosed_exhaust_100".into(),
+            airduct_architecture: AirductArchitecture::AdaptiveDualMode,
+            has_right_filtration_mode: true,
+            supports_left_aux_fan: true,
+            aux_fan_side: "right".into(),
+            default_left_aux_fan_installed: false,
+            default_external_exhaust_kit: true,
             source: "Bambu Lab P2S official technical specs (256^3 mm, 300C nozzle, 110C bed, 50C adaptive airflow chamber, 600 mm/s, 20000 mm/s^2)".into(),
         },
         PrinterSpec {
@@ -304,6 +380,12 @@ pub fn builtin_printers() -> Vec<PrinterSpec> {
             has_aux_fan: true,
             has_auto_bed_leveling: true,
             default_enclosure_state: "enclosed_exhaust_100".into(),
+            airduct_architecture: AirductArchitecture::FixedExhaustAndAux,
+            has_right_filtration_mode: false,
+            supports_left_aux_fan: false,
+            aux_fan_side: "left".into(),
+            default_left_aux_fan_installed: false,
+            default_external_exhaust_kit: true,
             source: "Bambu Lab P1S official technical specs (256^3 mm, 300C nozzle, 100C bed, 500 mm/s, 20000 mm/s^2)".into(),
         },
         PrinterSpec {
@@ -325,6 +407,12 @@ pub fn builtin_printers() -> Vec<PrinterSpec> {
             has_aux_fan: false,
             has_auto_bed_leveling: true,
             default_enclosure_state: "open_frame".into(),
+            airduct_architecture: AirductArchitecture::OpenFrame,
+            has_right_filtration_mode: false,
+            supports_left_aux_fan: false,
+            aux_fan_side: "none".into(),
+            default_left_aux_fan_installed: false,
+            default_external_exhaust_kit: false,
             source: "Bambu Lab P1P official technical specs (256^3 mm, open CoreXY, 300C nozzle, 100C bed, 500 mm/s)".into(),
         },
         PrinterSpec {
@@ -346,6 +434,12 @@ pub fn builtin_printers() -> Vec<PrinterSpec> {
             has_aux_fan: true,
             has_auto_bed_leveling: true,
             default_enclosure_state: "enclosed_exhaust_100".into(),
+            airduct_architecture: AirductArchitecture::FixedExhaustAndAux,
+            has_right_filtration_mode: false,
+            supports_left_aux_fan: false,
+            aux_fan_side: "left".into(),
+            default_left_aux_fan_installed: false,
+            default_external_exhaust_kit: true,
             source: "Bambu Lab X1C official technical specs (256^3 mm, 300C nozzle, 110C@220V / 120C@110V bed, 500 mm/s, 20000 mm/s^2)".into(),
         },
         PrinterSpec {
@@ -367,6 +461,12 @@ pub fn builtin_printers() -> Vec<PrinterSpec> {
             has_aux_fan: true,
             has_auto_bed_leveling: true,
             default_enclosure_state: "enclosed_sealed_warm".into(),
+            airduct_architecture: AirductArchitecture::FixedExhaustAndAux,
+            has_right_filtration_mode: true,
+            supports_left_aux_fan: false,
+            aux_fan_side: "left".into(),
+            default_left_aux_fan_installed: false,
+            default_external_exhaust_kit: true,
             source: "Bambu Lab X1E official technical specs (256^3 mm, 320C nozzle, 110C/120C bed, 60C active heated chamber)".into(),
         },
         PrinterSpec {
@@ -388,6 +488,12 @@ pub fn builtin_printers() -> Vec<PrinterSpec> {
             has_aux_fan: true,
             has_auto_bed_leveling: true,
             default_enclosure_state: "enclosed_sealed_warm".into(),
+            airduct_architecture: AirductArchitecture::AdaptiveDualMode,
+            has_right_filtration_mode: true,
+            supports_left_aux_fan: false,
+            aux_fan_side: "left".into(),
+            default_left_aux_fan_installed: false,
+            default_external_exhaust_kit: true,
             source: "Bambu Lab H2D official technical specs (325x320x325 single-nozzle, 350C nozzle, 120C bed, 65C active chamber, 1000 mm/s)".into(),
         },
         PrinterSpec {
@@ -409,6 +515,12 @@ pub fn builtin_printers() -> Vec<PrinterSpec> {
             has_aux_fan: false,
             has_auto_bed_leveling: true,
             default_enclosure_state: "open_frame".into(),
+            airduct_architecture: AirductArchitecture::OpenFrame,
+            has_right_filtration_mode: false,
+            supports_left_aux_fan: false,
+            aux_fan_side: "none".into(),
+            default_left_aux_fan_installed: false,
+            default_external_exhaust_kit: false,
             source: "Bambu Lab A1 official technical specs (256^3 mm bed-slinger, 300C nozzle, 100C bed, 500 mm/s, 10000 mm/s^2)".into(),
         },
         PrinterSpec {
@@ -430,6 +542,12 @@ pub fn builtin_printers() -> Vec<PrinterSpec> {
             has_aux_fan: false,
             has_auto_bed_leveling: true,
             default_enclosure_state: "open_frame".into(),
+            airduct_architecture: AirductArchitecture::OpenFrame,
+            has_right_filtration_mode: false,
+            supports_left_aux_fan: false,
+            aux_fan_side: "none".into(),
+            default_left_aux_fan_installed: false,
+            default_external_exhaust_kit: false,
             source: "Bambu Lab A1 mini official technical specs (180^3 mm bed-slinger, 300C nozzle, 80C bed, 500 mm/s, 10000 mm/s^2)".into(),
         },
         PrinterSpec {
@@ -451,6 +569,12 @@ pub fn builtin_printers() -> Vec<PrinterSpec> {
             has_aux_fan: false,
             has_auto_bed_leveling: true,
             default_enclosure_state: "enclosed_exhaust_100".into(),
+            airduct_architecture: AirductArchitecture::FixedExhaustAndAux,
+            has_right_filtration_mode: false,
+            supports_left_aux_fan: false,
+            aux_fan_side: "none".into(),
+            default_left_aux_fan_installed: false,
+            default_external_exhaust_kit: true,
             source: "Prusa CORE One official specs (250x220x270 mm, 290C nozzle, 120C bed, 55C active chamber)".into(),
         },
         PrinterSpec {
@@ -472,6 +596,12 @@ pub fn builtin_printers() -> Vec<PrinterSpec> {
             has_aux_fan: false,
             has_auto_bed_leveling: true,
             default_enclosure_state: "open_frame".into(),
+            airduct_architecture: AirductArchitecture::OpenFrame,
+            has_right_filtration_mode: false,
+            supports_left_aux_fan: false,
+            aux_fan_side: "none".into(),
+            default_left_aux_fan_installed: false,
+            default_external_exhaust_kit: false,
             source: "Original Prusa MK4S official specs (250x210x220 mm, 290C nozzle, 120C bed, open-frame)".into(),
         },
         PrinterSpec {
@@ -493,6 +623,12 @@ pub fn builtin_printers() -> Vec<PrinterSpec> {
             has_aux_fan: true,
             has_auto_bed_leveling: true,
             default_enclosure_state: "enclosed_exhaust_100".into(),
+            airduct_architecture: AirductArchitecture::FixedExhaustAndAux,
+            has_right_filtration_mode: false,
+            supports_left_aux_fan: false,
+            aux_fan_side: "right".into(),
+            default_left_aux_fan_installed: false,
+            default_external_exhaust_kit: true,
             source: "Creality K1C official specs (220x220x250 mm, 300C nozzle, 100C bed, 600 mm/s, 20000 mm/s^2)".into(),
         },
         PrinterSpec {
@@ -514,6 +650,12 @@ pub fn builtin_printers() -> Vec<PrinterSpec> {
             has_aux_fan: true,
             has_auto_bed_leveling: true,
             default_enclosure_state: "enclosed_sealed_warm".into(),
+            airduct_architecture: AirductArchitecture::FixedExhaustAndAux,
+            has_right_filtration_mode: false,
+            supports_left_aux_fan: true,
+            aux_fan_side: "left".into(),
+            default_left_aux_fan_installed: true,
+            default_external_exhaust_kit: true,
             source: "Creality K2 Plus official specs (350^3 mm, 350C nozzle, 120C bed, 60C active chamber, 600 mm/s, 30000 mm/s^2)".into(),
         },
         PrinterSpec {
@@ -535,6 +677,12 @@ pub fn builtin_printers() -> Vec<PrinterSpec> {
             has_aux_fan: false,
             has_auto_bed_leveling: true,
             default_enclosure_state: "enclosed_sealed_warm".into(),
+            airduct_architecture: AirductArchitecture::FixedExhaustAndAux,
+            has_right_filtration_mode: false,
+            supports_left_aux_fan: false,
+            aux_fan_side: "none".into(),
+            default_left_aux_fan_installed: false,
+            default_external_exhaust_kit: true,
             source: "Voron 2.4 r2 350 reference spec (350x350x330 mm enclosed CoreXY, 300C hotend, 120C AC bed)".into(),
         },
     ]
