@@ -82,11 +82,11 @@ pub enum WarmRectProxyResult {
     FallbackLocal,
 }
 
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(target_os = "macos")]
 const MAX_WARM_PROXY_HEADER_BYTES: usize = 256 * 1024;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 const MAX_PROXY_DIM_PX: u32 = 16_384;
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(target_os = "macos")]
 const MAX_PROXY_MONITORS: usize = 16;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 const MAX_PROXY_RECT_BYTES: usize = 128 * 1024 * 1024;
@@ -114,7 +114,7 @@ struct ProxyCaptureDisplaysRequest {
     exe_len: u64,
 }
 
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyCaptureRectRequest {
@@ -179,7 +179,7 @@ struct ProxyDisplaysResponse {
     windows: Vec<WireWindowInfo>,
 }
 
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyRectResponse {
@@ -857,6 +857,8 @@ where
                                     return;
                                 }
                                 last_activity = Instant::now();
+                                #[cfg(not(target_os = "macos"))]
+                                let _ = op;
                                 #[cfg(target_os = "macos")]
                                 {
                                     let _ =

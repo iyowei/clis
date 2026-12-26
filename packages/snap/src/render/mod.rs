@@ -169,12 +169,18 @@ impl DisplaySurface {
         dirty: Option<PhysicalRect>,
         draw: impl FnOnce(&mut [u32]),
     ) -> Result<FrameTiming, String> {
-        let mut fallback_batch = DirtyRectBatch::empty();
-        if let Some(r) = dirty {
-            let _ = fallback_batch.push_coalesced(r, width_px, height_px);
-        } else {
-            fallback_batch.full = true;
-        }
+        #[cfg(target_os = "macos")]
+        let fallback_batch = {
+            let mut batch = DirtyRectBatch::empty();
+            if let Some(r) = dirty {
+                let _ = batch.push_coalesced(r, width_px, height_px);
+            } else {
+                batch.full = true;
+            }
+            batch
+        };
+        #[cfg(not(target_os = "macos"))]
+        let _ = dirty;
         match self {
             #[cfg(target_os = "macos")]
             Self::Metal(m) => m.render_frame_dirty_batch(width_px, height_px, |buf| {
