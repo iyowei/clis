@@ -1120,8 +1120,26 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
             let sample = vlh_cliff_sample
                 .map(|(z, a, b)| format!(" (如 Z={z:.2} mm: {a:.2}->{b:.2} mm)"))
                 .unwrap_or_default();
+            let mut reasons = Vec::new();
+            if vlh_max_adjacent_step_ratio > smooth_ratio_lim + 1e-4 {
+                reasons.push(format!(
+                    "最大比 {vlh_max_adjacent_step_ratio:.2}x>{smooth_ratio_lim:.2}x"
+                ));
+            }
+            if vlh_max_adjacent_delta_mm > fine_delta_lim + 1e-4 {
+                reasons.push(format!(
+                    "ΔH={vlh_max_adjacent_delta_mm:.3}>{fine_delta_lim:.3} mm"
+                ));
+            }
+            let reason_str = if reasons.is_empty() {
+                format!(
+                    "最大比 {vlh_max_adjacent_step_ratio:.2}x, ΔH={vlh_max_adjacent_delta_mm:.3} mm"
+                )
+            } else {
+                reasons.join(" 且 ")
+            };
             failures.push(format!(
-                "VLH-SMOOTH-03: 盘 {plate_id}: 实切 G-code 检出 {vlh_cliff_count} 处相邻层高陡崖/单层孤岛跳变 (最大比 {vlh_max_adjacent_step_ratio:.2}x>{smooth_ratio_lim:.2}x 或 ΔH={vlh_max_adjacent_delta_mm:.3}>{fine_delta_lim:.3} mm){sample}, 请使用 `m3f solve vlh-smooth` 平滑变层高曲线"
+                "VLH-SMOOTH-03: 盘 {plate_id}: 实切 G-code 检出 {vlh_cliff_count} 处相邻层高陡崖/单层孤岛跳变 ({reason_str}){sample}, 请使用 `m3f solve vlh-smooth` 平滑变层高曲线"
             ));
         }
         if inp.expected_plate_object_count > 0

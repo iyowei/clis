@@ -4878,8 +4878,16 @@ pub fn audit_bambu_3mf_static_bytes(
                             smooth_delta_lim
                         };
                         if sr > smooth_ratio_lim + 1e-4 || sd > eff_delta_lim + 1e-4 {
+                            let mut reasons = Vec::new();
+                            if sr > smooth_ratio_lim + 1e-4 {
+                                reasons.push(format!("比值 {sr:.2}x>{smooth_ratio_lim:.2}x"));
+                            }
+                            if sd > eff_delta_lim + 1e-4 {
+                                reasons.push(format!("ΔH={sd:.3}>{eff_delta_lim:.3} mm"));
+                            }
+                            let reason_str = reasons.join(" 且 ");
                             failures.push(format!(
-                            "VLH-SMOOTH-01: layer_config_ranges object[{bidx_k}] Z={z_at:.2} mm ({kind}): 层高未平滑直接阶跃 {h_a:.2}->{h_b:.2} mm (比值 {sr:.2}x>{smooth_ratio_lim:.2}x 或 ΔH={sd:.3}>{eff_delta_lim:.3} mm, 易产生明显色带分割与刮料, 请运行 `m3f solve vlh-smooth` 插入余弦平滑过渡层高)"
+                            "VLH-SMOOTH-01: layer_config_ranges object[{bidx_k}] Z={z_at:.2} mm ({kind}): 层高未平滑直接阶跃 {h_a:.2}->{h_b:.2} mm ({reason_str}, 易产生明显色带分割与刮料, 请运行 `m3f solve vlh-smooth` 插入余弦平滑过渡层高)"
                         ));
                         }
                         let dv = (v_a - v_b).abs();

@@ -1,4 +1,5 @@
-//! Regression guards for SRF-01 circular-rim gating and OHC-GC-01 motion-flushed fan counting.
+//! Regression guards for SRF-01 circular-rim gating, OHC-GC-01 motion-flushed
+//! fan counting, and VLH-SMOOTH-01/03 diagnostic messages.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -141,6 +142,48 @@ fn ohc_gc_01_handles_m107_feedrate_only_and_g2_arc_motion() {
     let rep_arc = analyze_gcode_text(&g_arc, &inp);
     assert!(rep_arc.max_fan_changes_single_layer > 80);
     assert!(rep_arc.failures.iter().any(|f| f.contains("OHC-GC-01")));
+}
+
+#[test]
+fn vlh_smooth_03_prints_only_violated_condition() {
+    let pol = BambuAuditPolicy {
+        enforce_vlh_curve_smoothing: true,
+        ..BambuAuditPolicy::default()
+    };
+    let inp = AnalyzeGcodeInput::with_policy(1, &pol);
+
+    // Default limits are 1.28x and 0.030mm:
+    // Ratio-only: 0.08->0.11 gives ratio=1.375x (>1.28x) and delta=0.030mm (<=0.030mm), above Z=0.65mm!
+    let g_ratio = "M83\n; CHANGE_LAYER\n; Z_HEIGHT: 0.20\n; LAYER_HEIGHT: 0.20\nG1 X0 Y0 F1800\nG1 X10 Y0 E0.5\n\
+        ; CHANGE_LAYER\n; Z_HEIGHT: 1.00\n; LAYER_HEIGHT: 0.08\nG1 X10 Y10 E0.2\n\
+        ; CHANGE_LAYER\n; Z_HEIGHT: 1.11\n; LAYER_HEIGHT: 0.11\nG1 X0 Y10 E0.2\n";
+    let rep_r = analyze_gcode_text(g_ratio, &inp);
+    let r_msg = rep_r
+        .failures
+        .iter()
+        .find(|f| f.contains("VLH-SMOOTH-03"))
+        .expect("ratio-only VLH-SMOOTH-03 should trigger");
+    assert!(r_msg.contains("最大比"), "got {r_msg}");
+    assert!(
+        !r_msg.contains("ΔH="),
+        "must not mention ΔH= when only ratio violated: {r_msg}"
+    );
+
+    // Delta-only: 0.16->0.20 gives ratio=1.25x (<=1.28x) and delta=0.040mm (>0.030mm), above Z=0.65mm!
+    let g_delta = "M83\n; CHANGE_LAYER\n; Z_HEIGHT: 0.20\n; LAYER_HEIGHT: 0.20\nG1 X0 Y0 F1800\nG1 X10 Y0 E0.5\n\
+        ; CHANGE_LAYER\n; Z_HEIGHT: 1.16\n; LAYER_HEIGHT: 0.16\nG1 X10 Y10 E0.2\n\
+        ; CHANGE_LAYER\n; Z_HEIGHT: 1.36\n; LAYER_HEIGHT: 0.20\nG1 X0 Y10 E0.2\n";
+    let rep_d = analyze_gcode_text(g_delta, &inp);
+    let d_msg = rep_d
+        .failures
+        .iter()
+        .find(|f| f.contains("VLH-SMOOTH-03"))
+        .expect("delta-only VLH-SMOOTH-03 should trigger");
+    assert!(d_msg.contains("ΔH="), "got {d_msg}");
+    assert!(
+        !d_msg.contains("最大比"),
+        "must not mention 最大比 when only delta violated: {d_msg}"
+    );
 }
 
 #[test]
