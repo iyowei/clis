@@ -144,6 +144,7 @@ pub enum DisplaySurface {
 }
 
 impl DisplaySurface {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn create(
         window: Arc<Window>,
         width_px: u32,
@@ -177,6 +178,7 @@ impl DisplaySurface {
         Ok(Self::Softbuffer(sb))
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn set_opaque(&mut self, opaque: bool) {
         #[cfg(target_os = "macos")]
         if let Self::Metal(m) = self {

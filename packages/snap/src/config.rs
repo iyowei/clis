@@ -150,6 +150,7 @@ impl CaptureMode {
         }
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
