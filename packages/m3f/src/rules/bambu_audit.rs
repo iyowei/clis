@@ -1133,6 +1133,26 @@ pub fn audit_bambu_3mf_static_bytes(
     ironing_scenario: &str,
     enclosure_state: Option<&str>,
 ) -> Result<BambuStaticAuditReport, String> {
+    audit_bambu_3mf_static_bytes_with_seal(
+        archive_path,
+        raw,
+        pol,
+        ambient,
+        ironing_scenario,
+        enclosure_state,
+        None,
+    )
+}
+
+pub(crate) fn audit_bambu_3mf_static_bytes_with_seal(
+    archive_path: &Path,
+    raw: &[u8],
+    pol: &BambuAuditPolicy,
+    ambient: Option<&AmbientEnvironment>,
+    ironing_scenario: &str,
+    enclosure_state: Option<&str>,
+    fasteners_sealed_override: Option<bool>,
+) -> Result<BambuStaticAuditReport, String> {
     let (interop_rep, ctx_res) = if pol.enforce_3mf_interop {
         let opts = InteropCheckOptions {
             max_uncompressed_bytes: pol.max_uncompressed_bytes,
@@ -8997,9 +9017,10 @@ pub fn audit_bambu_3mf_static_bytes(
             declared: decl_match,
         });
     }
+    let eff_fasteners_sealed = fasteners_sealed_override.unwrap_or(six_rep.fasteners_sealed);
     let heatset_rep = audit_all_objects_heatset_holes(
         &heatset_inputs,
-        six_rep.fasteners_sealed,
+        eff_fasteners_sealed,
         pol.enforce_heatset_insert_audit,
     );
     for hf in &heatset_rep.failures {

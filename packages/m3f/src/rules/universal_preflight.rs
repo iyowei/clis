@@ -53,7 +53,9 @@ pub fn material_ref_bed_temp_c(material_id: &str) -> f64 {
         _ => 60.0,
     }
 }
-use crate::rules::bambu_audit::{PlateAuditSummary, audit_bambu_3mf_static_bytes};
+use crate::rules::bambu_audit::{
+    PlateAuditSummary, audit_bambu_3mf_static_bytes, audit_bambu_3mf_static_bytes_with_seal,
+};
 use crate::rules::fix_actions::{FixAction, build_fix_actions};
 use crate::rules::panoramic::audit_panoramic_3mf_static;
 use crate::rules::profiles::{make_package_audit_policy, make_universal_preflight_policy};
@@ -1756,7 +1758,7 @@ pub fn audit_3mf_preflight(
     let eff_irn_scenario = opts.ironing_scenario.unwrap_or("slide");
 
     let (st_rep, tsp_rep, bsp_rep, irn_rep, pano_rep) = if !custom_slot_map.is_empty() {
-        if pol.enforce_provenance_integrity {
+        let orig_fasteners_sealed = if pol.enforce_provenance_integrity {
             let empty_centers = BTreeMap::new();
             let orig_opts = SixPillarsStaticOptions {
                 plate_centers: &empty_centers,
@@ -1796,20 +1798,26 @@ pub fn audit_3mf_preflight(
             };
             let orig_prv = audit_six_pillars_static(&ctx, &orig_opts);
             all_failures.extend(orig_prv.failures);
-        }
+            orig_prv.fasteners_sealed
+        } else {
+            let (_present, _sha_ok, sealed, _prv_fails) =
+                crate::rules::six_pillars::verify_provenance_integrity_core(&ctx);
+            sealed
+        };
         let mut pol_proxy = pol.clone();
         pol_proxy.enforce_provenance_integrity = false;
         let proxy_bytes = build_custom_family_proxy_zip_bytes(&raw_bytes, &custom_slot_map)?;
         let proxy_ctx = ThreeMFArchiveContext::from_bytes(path.clone(), proxy_bytes.clone())?;
         let (st_res, ((irn_r, tsp_r), (bsp_r, pano_r))) = rayon::join(
             || {
-                audit_bambu_3mf_static_bytes(
+                audit_bambu_3mf_static_bytes_with_seal(
                     &path,
                     &proxy_bytes,
                     &pol_proxy,
                     Some(&amb),
                     eff_irn_scenario,
                     resolved_enc.as_deref(),
+                    Some(orig_fasteners_sealed),
                 )
             },
             || {

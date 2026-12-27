@@ -1228,6 +1228,166 @@ struct PlateItemGeom {
     aabb: (f64, f64, f64, f64),
 }
 
+pub(crate) fn verify_provenance_integrity_core(
+    ctx: &ThreeMFArchiveContext,
+) -> (bool, bool, bool, Vec<String>) {
+    let mut failures = Vec::new();
+    let prov_present = ctx.member_names.contains(PROVENANCE_ZIP_PATH);
+    let mut prov_sha_ok = false;
+    let prov_obj = ctx.provenance.as_ref().and_then(Value::as_object);
+    if !prov_present || prov_obj.is_none() {
+        failures.push(format!(
+            "PRV-03: 缺少 {PROVENANCE_ZIP_PATH} 确定性构建指纹 (疑似经 Bambu Studio GUI 脏回存剥离或非标准生成)"
+        ));
+    } else if let Some(prov_data) = prov_obj {
+        let schema_ok = prov_data.get("schema_version").and_then(Value::as_i64) == Some(1);
+        let gen_ok = matches!(
+            prov_data.get("generator").and_then(Value::as_str),
+            Some("hardware_kit.bambu_3mf" | "m3f.builder")
+        );
+        if !schema_ok || !gen_ok {
+            failures.push(format!(
+                "PRV-04: {PROVENANCE_ZIP_PATH} schema_version/generator 非法: schema={:?}, generator={:?}",
+                prov_data.get("schema_version"),
+                prov_data.get("generator")
+            ));
+        }
+        let mut sha_ok = schema_ok && gen_ok;
+        let actual_cfg_members: Vec<String> = ctx
+            .member_names
+            .iter()
+            .filter(|m| {
+                m.starts_with("Metadata/")
+                    && (m.ends_with(".config") || m.as_str() == "Metadata/layer_config_ranges.xml")
+            })
+            .cloned()
+            .collect();
+        match prov_data.get("config_sha256").and_then(Value::as_object) {
+            Some(cfg_map) if !cfg_map.is_empty() => {
+                let map_keys: Vec<String> = cfg_map.keys().cloned().collect();
+                if map_keys != actual_cfg_members {
+                    sha_ok = false;
+                    let actual_set: BTreeSet<&String> = actual_cfg_members.iter().collect();
+                    let map_set: BTreeSet<&String> = map_keys.iter().collect();
+                    let missing: Vec<&String> = actual_set.difference(&map_set).copied().collect();
+                    let extra: Vec<&String> = map_set.difference(&actual_set).copied().collect();
+                    failures.push(format!(
+                        "PRV-04: {PROVENANCE_ZIP_PATH} config_sha256 文件清单与压缩包不匹配 (missing={missing:?}, extra={extra:?})"
+                    ));
+                }
+                for m_name in &actual_cfg_members {
+                    if let Some(exp_val) = cfg_map.get(m_name) {
+                        let exp_str = value_to_trimmed_string(exp_val);
+                        let actual_hash = ctx
+                            .member_sha256
+                            .get(m_name)
+                            .map(String::as_str)
+                            .unwrap_or("");
+                        if exp_str != actual_hash {
+                            sha_ok = false;
+                            let e_pre = &exp_str[..exp_str.len().min(12)];
+                            let a_pre = &actual_hash[..actual_hash.len().min(12)];
+                            failures.push(format!(
+                                "PRV-04: {m_name} SHA-256 与 {PROVENANCE_ZIP_PATH} 不一致 (期望 {e_pre}..., 实测 {a_pre}..., 疑似篡改或脏回存)"
+                            ));
+                        }
+                    }
+                }
+            }
+            _ => {
+                sha_ok = false;
+                failures.push(format!(
+                    "PRV-04: {PROVENANCE_ZIP_PATH} 缺少有效 config_sha256 摘要表"
+                ));
+            }
+        }
+
+        let actual_model_members: Vec<String> = ctx
+            .member_names
+            .iter()
+            .filter(|m| m.starts_with("3D/") && m.ends_with(".model"))
+            .cloned()
+            .collect();
+        match prov_data.get("model_sha256").and_then(Value::as_object) {
+            Some(mod_map) if !mod_map.is_empty() => {
+                let map_keys: Vec<String> = mod_map.keys().cloned().collect();
+                if map_keys != actual_model_members {
+                    sha_ok = false;
+                    failures.push(format!(
+                        "PRV-04: {PROVENANCE_ZIP_PATH} model_sha256 网格清单与压缩包不匹配"
+                    ));
+                }
+                for m_name in &actual_model_members {
+                    if let Some(exp_val) = mod_map.get(m_name) {
+                        let exp_str = value_to_trimmed_string(exp_val);
+                        let actual_hash = ctx
+                            .member_sha256
+                            .get(m_name)
+                            .map(String::as_str)
+                            .unwrap_or("");
+                        if exp_str != actual_hash {
+                            sha_ok = false;
+                            failures.push(format!(
+                                "PRV-04: 3D 网格 {m_name} SHA-256 与 {PROVENANCE_ZIP_PATH} 不一致 (疑似换网篡改)"
+                            ));
+                        }
+                    }
+                }
+            }
+            _ => {
+                sha_ok = false;
+                failures.push(format!(
+                    "PRV-04: {PROVENANCE_ZIP_PATH} 缺少 3D/*.model 防篡改摘要 model_sha256"
+                ));
+            }
+        }
+
+        if !ctx.member_names.contains(THREAD_BANDS_CONFIG_ZIP_PATH)
+            || ctx.thread_bands_raw.is_none()
+        {
+            sha_ok = false;
+            failures.push(format!(
+                "PRV-04: 缺少 {THREAD_BANDS_CONFIG_ZIP_PATH} 螺纹带双载体存根 (阻断单边篡改 provenance.json)"
+            ));
+        } else if let Some(tb_obj) = ctx.thread_bands_raw.as_ref().and_then(Value::as_object)
+            && prov_data.get("thread_bands") != tb_obj.get("thread_bands")
+        {
+            sha_ok = false;
+            failures.push(format!(
+                "PRV-04: {PROVENANCE_ZIP_PATH}.thread_bands 与 {THREAD_BANDS_CONFIG_ZIP_PATH} 不一致 (疑似清零螺纹带绕过 DIM-04)"
+            ));
+        }
+        if prov_data.get("fasteners").is_some() {
+            if !ctx.member_names.contains(FASTENERS_CONFIG_ZIP_PATH) || ctx.fasteners_raw.is_none()
+            {
+                sha_ok = false;
+                failures.push(format!(
+                    "PRV-06: 缺少 {FASTENERS_CONFIG_ZIP_PATH} 紧固件双载体存根 (阻断单边篡改 provenance.json)"
+                ));
+            } else if let Some(f_obj) = ctx.fasteners_raw.as_ref().and_then(Value::as_object)
+                && prov_data.get("fasteners") != f_obj.get("objects")
+            {
+                sha_ok = false;
+                failures.push(format!(
+                    "PRV-06: {PROVENANCE_ZIP_PATH}.fasteners 与 {FASTENERS_CONFIG_ZIP_PATH} 不一致 (疑似篡改螺丝/热熔孔声明绕过 HSI)"
+                ));
+            }
+        }
+        prov_sha_ok = sha_ok;
+    }
+
+    let fasteners_sealed = prov_sha_ok
+        && ctx.member_names.contains(FASTENERS_CONFIG_ZIP_PATH)
+        && ctx.fasteners_raw.is_some()
+        && ctx
+            .provenance
+            .as_ref()
+            .and_then(|v| v.get("config_sha256"))
+            .and_then(|m| m.get(FASTENERS_CONFIG_ZIP_PATH))
+            .is_some();
+    (prov_present, prov_sha_ok, fasteners_sealed, failures)
+}
+
 pub fn audit_six_pillars_static(
     ctx: &ThreeMFArchiveContext,
     opts: &SixPillarsStaticOptions<'_>,
@@ -1686,151 +1846,9 @@ pub fn audit_six_pillars_static(
     }
 
     if opts.enforce_provenance_integrity {
-        let prov_obj = ctx.provenance.as_ref().and_then(Value::as_object);
-        if !prov_present || prov_obj.is_none() {
-            failures.push(format!(
-                "PRV-03: 缺少 {PROVENANCE_ZIP_PATH} 确定性构建指纹 (疑似经 Bambu Studio GUI 脏回存剥离或非标准生成)"
-            ));
-        } else if let Some(prov_data) = prov_obj {
-            let schema_ok = prov_data.get("schema_version").and_then(Value::as_i64) == Some(1);
-            let gen_ok = matches!(
-                prov_data.get("generator").and_then(Value::as_str),
-                Some("hardware_kit.bambu_3mf" | "m3f.builder")
-            );
-            if !schema_ok || !gen_ok {
-                failures.push(format!(
-                    "PRV-04: {PROVENANCE_ZIP_PATH} schema_version/generator 非法: schema={:?}, generator={:?}",
-                    prov_data.get("schema_version"),
-                    prov_data.get("generator")
-                ));
-            }
-            let mut sha_ok = true;
-            let actual_cfg_members: Vec<String> = ctx
-                .member_names
-                .iter()
-                .filter(|m| {
-                    m.starts_with("Metadata/")
-                        && (m.ends_with(".config")
-                            || m.as_str() == "Metadata/layer_config_ranges.xml")
-                })
-                .cloned()
-                .collect();
-            match prov_data.get("config_sha256").and_then(Value::as_object) {
-                Some(cfg_map) if !cfg_map.is_empty() => {
-                    let map_keys: Vec<String> = cfg_map.keys().cloned().collect();
-                    if map_keys != actual_cfg_members {
-                        sha_ok = false;
-                        let actual_set: BTreeSet<&String> = actual_cfg_members.iter().collect();
-                        let map_set: BTreeSet<&String> = map_keys.iter().collect();
-                        let missing: Vec<&String> =
-                            actual_set.difference(&map_set).copied().collect();
-                        let extra: Vec<&String> =
-                            map_set.difference(&actual_set).copied().collect();
-                        failures.push(format!(
-                            "PRV-04: {PROVENANCE_ZIP_PATH} config_sha256 文件清单与压缩包不匹配 (missing={missing:?}, extra={extra:?})"
-                        ));
-                    }
-                    for m_name in &actual_cfg_members {
-                        if let Some(exp_val) = cfg_map.get(m_name) {
-                            let exp_str = value_to_trimmed_string(exp_val);
-                            let actual_hash = ctx
-                                .member_sha256
-                                .get(m_name)
-                                .map(String::as_str)
-                                .unwrap_or("");
-                            if exp_str != actual_hash {
-                                sha_ok = false;
-                                let e_pre = &exp_str[..exp_str.len().min(12)];
-                                let a_pre = &actual_hash[..actual_hash.len().min(12)];
-                                failures.push(format!(
-                                    "PRV-04: {m_name} SHA-256 与 {PROVENANCE_ZIP_PATH} 不一致 (期望 {e_pre}..., 实测 {a_pre}..., 疑似篡改或脏回存)"
-                                ));
-                            }
-                        }
-                    }
-                }
-                _ => {
-                    sha_ok = false;
-                    failures.push(format!(
-                        "PRV-04: {PROVENANCE_ZIP_PATH} 缺少有效 config_sha256 摘要表"
-                    ));
-                }
-            }
-
-            let actual_model_members: Vec<String> = ctx
-                .member_names
-                .iter()
-                .filter(|m| m.starts_with("3D/") && m.ends_with(".model"))
-                .cloned()
-                .collect();
-            match prov_data.get("model_sha256").and_then(Value::as_object) {
-                Some(mod_map) if !mod_map.is_empty() => {
-                    let map_keys: Vec<String> = mod_map.keys().cloned().collect();
-                    if map_keys != actual_model_members {
-                        sha_ok = false;
-                        failures.push(format!(
-                            "PRV-04: {PROVENANCE_ZIP_PATH} model_sha256 网格清单与压缩包不匹配"
-                        ));
-                    }
-                    for m_name in &actual_model_members {
-                        if let Some(exp_val) = mod_map.get(m_name) {
-                            let exp_str = value_to_trimmed_string(exp_val);
-                            let actual_hash = ctx
-                                .member_sha256
-                                .get(m_name)
-                                .map(String::as_str)
-                                .unwrap_or("");
-                            if exp_str != actual_hash {
-                                sha_ok = false;
-                                failures.push(format!(
-                                    "PRV-04: 3D 网格 {m_name} SHA-256 与 {PROVENANCE_ZIP_PATH} 不一致 (疑似换网篡改)"
-                                ));
-                            }
-                        }
-                    }
-                }
-                _ => {
-                    sha_ok = false;
-                    failures.push(format!(
-                        "PRV-04: {PROVENANCE_ZIP_PATH} 缺少 3D/*.model 防篡改摘要 model_sha256"
-                    ));
-                }
-            }
-
-            if !ctx.member_names.contains(THREAD_BANDS_CONFIG_ZIP_PATH)
-                || ctx.thread_bands_raw.is_none()
-            {
-                sha_ok = false;
-                failures.push(format!(
-                    "PRV-04: 缺少 {THREAD_BANDS_CONFIG_ZIP_PATH} 螺纹带双载体存根 (阻断单边篡改 provenance.json)"
-                ));
-            } else if let Some(tb_obj) = ctx.thread_bands_raw.as_ref().and_then(Value::as_object)
-                && prov_data.get("thread_bands") != tb_obj.get("thread_bands")
-            {
-                sha_ok = false;
-                failures.push(format!(
-                    "PRV-04: {PROVENANCE_ZIP_PATH}.thread_bands 与 {THREAD_BANDS_CONFIG_ZIP_PATH} 不一致 (疑似清零螺纹带绕过 DIM-04)"
-                ));
-            }
-            if prov_data.get("fasteners").is_some() {
-                if !ctx.member_names.contains(FASTENERS_CONFIG_ZIP_PATH)
-                    || ctx.fasteners_raw.is_none()
-                {
-                    sha_ok = false;
-                    failures.push(format!(
-                        "PRV-06: 缺少 {FASTENERS_CONFIG_ZIP_PATH} 紧固件双载体存根 (阻断单边篡改 provenance.json)"
-                    ));
-                } else if let Some(f_obj) = ctx.fasteners_raw.as_ref().and_then(Value::as_object)
-                    && prov_data.get("fasteners") != f_obj.get("objects")
-                {
-                    sha_ok = false;
-                    failures.push(format!(
-                        "PRV-06: {PROVENANCE_ZIP_PATH}.fasteners 与 {FASTENERS_CONFIG_ZIP_PATH} 不一致 (疑似篡改螺丝/热熔孔声明绕过 HSI)"
-                    ));
-                }
-            }
-            prov_sha_ok = sha_ok;
-        }
+        let (_present, sha_ok, _sealed, prv_fails) = verify_provenance_integrity_core(ctx);
+        failures.extend(prv_fails);
+        prov_sha_ok = sha_ok;
 
         let has_any_pla = f_types.iter().any(|ft| ft.to_uppercase().contains("PLA"));
         let def_fil_prof = as_list_csv(ps.get("default_filament_profile"));
@@ -1858,6 +1876,11 @@ pub fn audit_six_pillars_static(
                 "PRV-05: seam_slope_type={slope_type:?} 但 has_scarf_joint_seam='0' (疑似 GUI 脏回存静默关闭斜接缝)"
             ));
         }
+    } else if prov_present && ctx.member_names.contains(FASTENERS_CONFIG_ZIP_PATH) {
+        // Universal / non-strict-provenance track: silently verify cryptographic seal
+        // when provenance + fasteners manifests are present, without failing external 3MFs.
+        let (_present, sha_ok, _sealed, _prv_fails) = verify_provenance_integrity_core(ctx);
+        prov_sha_ok = sha_ok;
     }
 
     // ------------------------------------------------------------------

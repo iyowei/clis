@@ -1,9 +1,11 @@
 //! Regression guards for SRF-01 circular-rim gating, OHC-GC-01 motion-flushed
-//! fan counting, VLH-SMOOTH-01/03 diagnostic messages, and mbp16-proled-case registry.
+//! fan counting, VLH-SMOOTH-01/03 diagnostic messages, mbp16-proled-case registry,
+//! and universal-track provenance sealing (including custom-filament proxy ZIPs).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use chrono::NaiveDate;
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
 use m3f::archive::zip::{ZipArchive, ZipReadLimits};
@@ -12,6 +14,9 @@ use m3f::rules::bambu_audit::audit_bambu_3mf_static_bytes;
 use m3f::rules::profiles::{
     AuditProfile, BambuAuditPolicy, make_package_audit_policy, package_audit_policy_names,
     package_audit_profile,
+};
+use m3f::rules::universal_preflight::{
+    LedgerUpdateRequest, PreflightOptions, audit_3mf_preflight, update_print_context_ledger,
 };
 
 fn solidware_root() -> PathBuf {
@@ -323,4 +328,203 @@ fn srf_01_blocks_non_circular_multiwall_not_apply_and_allows_cr2032_cap() {
         "global not-apply must fail SRF-01, got {:?}",
         cr_glob_rep.failures
     );
+}
+
+#[test]
+fn universal_track_preserves_provenance_seal_and_catches_tampering_including_proxy() {
+    let sw = solidware_root();
+    if !sw.is_dir() {
+        eprintln!("skipping: solidware repo not present");
+        return;
+    }
+    let src_path =
+        sw.join("packages/gridfinity-screw-box/models/screw-kits/bins-m2-torx.bambu.3mf");
+    let raw = std::fs::read(&src_path).expect("read bins-m2-torx");
+
+    let tmp = std::env::temp_dir().join(format!("m3f_univ_seal_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let ctx_path = tmp.join("ctx.json");
+    let today = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+
+    // Seed calibration + drying state for bambu_petg_cf in an isolated temp ledger.
+    let today_s = today.format("%Y-%m-%d").to_string();
+    update_print_context_ledger(
+        &ctx_path,
+        &LedgerUpdateRequest {
+            dry_key: Some("bambu_petg_cf".into()),
+            dry_date: Some(today_s.clone()),
+            dry_temp_c: 65.0,
+            dry_hours: 12.0,
+            sealed_container: true,
+            cal_key: Some("bambu_petg_cf".into()),
+            cal_material_type: Some("PETG-CF".into()),
+            cal_flow_ratio: Some(0.95),
+            cal_pa_k: Some(0.02),
+            cal_temp_c: Some(255.0),
+            cal_mvs_mm3s: Some(11.5),
+            cal_verified_physical: true,
+            today: Some(today),
+            ..LedgerUpdateRequest::default()
+        },
+    )
+    .unwrap();
+
+    let run_univ = |file: &Path| {
+        let opts = PreflightOptions {
+            track: "universal_preflight",
+            context_path: Some(&ctx_path),
+            print_intent: Some("prototype_fit_test"),
+            offline_ambient: true,
+            today: Some(today),
+            ..PreflightOptions::default()
+        };
+        audit_3mf_preflight(file, &opts).unwrap()
+    };
+
+    // Stock clean passes with zero false HSI-02.
+    let rep_clean = run_univ(&src_path);
+    assert_eq!(
+        rep_clean.verdict, "PASS_VERIFIED",
+        "{:?}",
+        rep_clean.failures
+    );
+    assert!(rep_clean.failures.is_empty());
+
+    // Stock tampered fasteners.config fails with HSI-02.
+    let p_tamp = tmp.join("stock_tamper_fasteners.bambu.3mf");
+    std::fs::write(
+        &p_tamp,
+        mutate_zip_bytes(&raw, |name, data| {
+            if name == "Metadata/hardware_kit_fasteners.config" {
+                Some(br#"{"objects": {}}"#.to_vec())
+            } else {
+                Some(data)
+            }
+        }),
+    )
+    .unwrap();
+    let rep_tamp = run_univ(&p_tamp);
+    assert_eq!(rep_tamp.verdict, "FAIL");
+    assert!(rep_tamp.failures.iter().any(|f| f.contains("HSI-02")));
+
+    // Stock tampered 3D model fails with HSI-02.
+    let p_mod = tmp.join("stock_tamper_model.bambu.3mf");
+    std::fs::write(
+        &p_mod,
+        mutate_zip_bytes(&raw, |name, mut data| {
+            if name.starts_with("3D/Objects/") && name.ends_with(".model") {
+                data.push(b' ');
+            }
+            Some(data)
+        }),
+    )
+    .unwrap();
+    let rep_mod = run_univ(&p_mod);
+    assert_eq!(rep_mod.verdict, "FAIL");
+    assert!(rep_mod.failures.iter().any(|f| f.contains("HSI-02")));
+
+    // Custom-filament proxy path: register custom material matching the archive's custom preset name
+    // by cloning into a temp custom-named archive with updated provenance sha256 (clean) vs tampered!
+    let mut cm = serde_json::Map::new();
+    cm.insert("key".into(), serde_json::json!("mycustom_petg_cf"));
+    cm.insert("base_family".into(), serde_json::json!("PETG"));
+    cm.insert("is_fiber_filled".into(), serde_json::json!(true));
+    cm.insert("hdt_045mpa_c".into(), serde_json::json!(74.0));
+    cm.insert("nozzle_temp_min_c".into(), serde_json::json!(245.0));
+    cm.insert("nozzle_temp_max_c".into(), serde_json::json!(265.0));
+    cm.insert("mvs_04mm".into(), serde_json::json!(11.5));
+    update_print_context_ledger(
+        &ctx_path,
+        &LedgerUpdateRequest {
+            custom_material: Some(cm),
+            dry_key: Some("mycustom_petg_cf".into()),
+            dry_date: Some(today_s),
+            dry_temp_c: 65.0,
+            dry_hours: 12.0,
+            sealed_container: true,
+            cal_key: Some("mycustom_petg_cf".into()),
+            cal_material_type: Some("PETG-CF".into()),
+            cal_flow_ratio: Some(0.95),
+            cal_pa_k: Some(0.02),
+            cal_temp_c: Some(255.0),
+            cal_mvs_mm3s: Some(11.5),
+            cal_verified_physical: true,
+            today: Some(today),
+            ..LedgerUpdateRequest::default()
+        },
+    )
+    .unwrap();
+
+    // Update filament preset label to mycustom_petg_cf (unrecognized by built-in catalog so custom_slot_map is non-empty)
+    // and re-sign provenance config_sha256 for the clean proxy test.
+    let limits = ZipReadLimits::default();
+    let zin = ZipArchive::from_bytes(raw.clone(), &limits).unwrap();
+    let fnames: Vec<String> = zin.entry_names().into_iter().map(str::to_string).collect();
+    let mut proxy_entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(fnames.len());
+    for name in &fnames {
+        let mut data = zin.read_entry(name, limits.max_uncompressed_bytes).unwrap();
+        if name == "Metadata/project_settings.config"
+            || name == "Metadata/filament_settings_1.config"
+        {
+            let mut v: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            v["filament_settings_id"] = serde_json::json!(["mycustom_petg_cf"]);
+            v["filament_type"] = serde_json::json!(["CUSTOM_CF_TEST"]);
+            data = serde_json::to_vec_pretty(&v).unwrap();
+        }
+        proxy_entries.push((name.clone(), data));
+    }
+    // Recompute config_sha256 in provenance for clean custom-filament archive.
+    use sha2::{Digest, Sha256};
+    let mut new_cfg_sha = serde_json::Map::new();
+    for (name, data) in &proxy_entries {
+        if name.starts_with("Metadata/")
+            && (name.ends_with(".config") || name == "Metadata/layer_config_ranges.xml")
+        {
+            let h = format!("{:x}", Sha256::digest(data));
+            new_cfg_sha.insert(name.clone(), serde_json::Value::String(h));
+        }
+    }
+    for (name, data) in &mut proxy_entries {
+        if name == "Metadata/hardware_kit_provenance.json" {
+            let mut v: serde_json::Value = serde_json::from_slice(data).unwrap();
+            v["config_sha256"] = serde_json::Value::Object(new_cfg_sha.clone());
+            *data = serde_json::to_vec_pretty(&v).unwrap();
+        }
+    }
+    let clean_proxy_bytes = build_zip_bytes(&proxy_entries);
+    let p_proxy_clean = tmp.join("proxy_clean.bambu.3mf");
+    std::fs::write(&p_proxy_clean, &clean_proxy_bytes).unwrap();
+    let rep_proxy_clean = run_univ(&p_proxy_clean);
+    assert!(
+        !rep_proxy_clean
+            .failures
+            .iter()
+            .any(|f| f.contains("HSI-02")),
+        "clean custom-filament proxy must NOT emit false HSI-02, got verdict={} fails={:?}",
+        rep_proxy_clean.verdict,
+        rep_proxy_clean.failures
+    );
+
+    let p_proxy_tamp = tmp.join("proxy_tamper.bambu.3mf");
+    std::fs::write(
+        &p_proxy_tamp,
+        mutate_zip_bytes(&clean_proxy_bytes, |name, data| {
+            if name == "Metadata/hardware_kit_fasteners.config" {
+                Some(br#"{"objects": {}}"#.to_vec())
+            } else {
+                Some(data)
+            }
+        }),
+    )
+    .unwrap();
+    let rep_proxy_tamp = run_univ(&p_proxy_tamp);
+    assert_eq!(rep_proxy_tamp.verdict, "FAIL");
+    assert!(
+        rep_proxy_tamp.failures.iter().any(|f| f.contains("HSI-02")),
+        "tampered custom-filament proxy must emit HSI-02, got {:?}",
+        rep_proxy_tamp.failures
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }
