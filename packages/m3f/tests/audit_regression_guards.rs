@@ -22,9 +22,7 @@ use m3f::rules::universal_preflight::{
 fn solidware_root() -> PathBuf {
     if let Ok(env_p) = std::env::var("M3F_SOLIDWARE_ROOT") {
         let pb = PathBuf::from(env_p);
-        if pb.is_dir() {
-            return pb;
-        }
+        return if pb.is_dir() { pb } else { PathBuf::new() };
     }
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
