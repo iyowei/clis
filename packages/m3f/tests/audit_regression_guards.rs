@@ -1,7 +1,107 @@
-//! Regression guards for OHC-GC-01 motion-flushed fan counting.
+//! Regression guards for SRF-01 circular-rim gating and OHC-GC-01 motion-flushed fan counting.
 
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use flate2::Compression;
+use flate2::write::DeflateEncoder;
+use m3f::archive::zip::{ZipArchive, ZipReadLimits};
 use m3f::gcode::analyze::{AnalyzeGcodeInput, analyze_gcode_text};
-use m3f::rules::profiles::BambuAuditPolicy;
+use m3f::rules::bambu_audit::audit_bambu_3mf_static_bytes;
+use m3f::rules::profiles::{BambuAuditPolicy, make_package_audit_policy};
+
+fn solidware_root() -> PathBuf {
+    if let Ok(env_p) = std::env::var("M3F_SOLIDWARE_ROOT") {
+        let pb = PathBuf::from(env_p);
+        if pb.is_dir() {
+            return pb;
+        }
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .map(|p| p.join("solidware"))
+        .filter(|p| p.is_dir())
+        .unwrap_or_default()
+}
+
+fn mutate_zip_bytes(
+    raw: &[u8],
+    mut mutate: impl FnMut(&str, Vec<u8>) -> Option<Vec<u8>>,
+) -> Vec<u8> {
+    let limits = ZipReadLimits::default();
+    let zin = ZipArchive::from_bytes(raw.to_vec(), &limits).expect("open zip");
+    let names: Vec<String> = zin.entry_names().into_iter().map(str::to_string).collect();
+    let mut entries = Vec::with_capacity(names.len());
+    for name in names {
+        let data = zin
+            .read_entry(&name, limits.max_uncompressed_bytes)
+            .expect("read entry");
+        if let Some(new_data) = mutate(&name, data) {
+            entries.push((name, new_data));
+        }
+    }
+    build_zip_bytes(&entries)
+}
+
+fn build_zip_bytes(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let crc = crc32fast::hash(data);
+        let mut enc = DeflateEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(data).unwrap();
+        let comp = enc.finish().unwrap();
+        let nb = name.as_bytes();
+
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&8u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(nb);
+        out.extend_from_slice(&comp);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&8u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(nb);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
 
 #[test]
 fn ohc_gc_01_handles_m107_feedrate_only_and_g2_arc_motion() {
@@ -41,4 +141,126 @@ fn ohc_gc_01_handles_m107_feedrate_only_and_g2_arc_motion() {
     let rep_arc = analyze_gcode_text(&g_arc, &inp);
     assert!(rep_arc.max_fan_changes_single_layer > 80);
     assert!(rep_arc.failures.iter().any(|f| f.contains("OHC-GC-01")));
+}
+
+#[test]
+fn srf_01_blocks_non_circular_multiwall_not_apply_and_allows_cr2032_cap() {
+    let sw = solidware_root();
+    if !sw.is_dir() {
+        eprintln!("skipping: solidware repo not present");
+        return;
+    }
+
+    // 1. Clean cr2032-battery-case.bambu.3mf (capsule_cap/capsule_cap_p1 are true circular annular rims) passes.
+    let cr_path = sw.join("packages/cr2032-battery-case/models/cr2032-battery-case.bambu.3mf");
+    let cr_raw = std::fs::read(&cr_path).expect("read cr2032 3mf");
+    let cr_pol = make_package_audit_policy("cr2032-battery-case", Some(false)).unwrap();
+    let cr_clean =
+        audit_bambu_3mf_static_bytes(&cr_path, &cr_raw, &cr_pol, None, "slide", None).unwrap();
+    assert!(
+        cr_clean.passed,
+        "cr2032 clean should pass, got {:?}",
+        cr_clean.failures
+    );
+
+    // 2. Rectangular flat_base_pocket (wall_loops=10) with top_one_wall_type="not apply" MUST fail SRF-01.
+    let cr_rect = mutate_zip_bytes(&cr_raw, |name, data| {
+        if name == "Metadata/model_settings.config" {
+            let txt = String::from_utf8(data).unwrap();
+            let marker = "<metadata key=\"name\" value=\"flat_base_pocket\" />";
+            assert!(txt.contains(marker), "marker missing");
+            let patched = txt.replacen(
+                marker,
+                &format!(
+                    "{marker}\n    <metadata key=\"top_one_wall_type\" value=\"not apply\" />"
+                ),
+                1,
+            );
+            Some(patched.into_bytes())
+        } else {
+            Some(data)
+        }
+    });
+    let cr_rect_rep =
+        audit_bambu_3mf_static_bytes(&cr_path, &cr_rect, &cr_pol, None, "slide", None).unwrap();
+    assert!(
+        cr_rect_rep
+            .failures
+            .iter()
+            .any(|f| f.contains("SRF-01") && f.contains("flat_base_pocket")),
+        "rectangular wl=10 not-apply must fail SRF-01, got {:?}",
+        cr_rect_rep.failures
+    );
+
+    // 3. Rectangular slot_fit_test (wall_loops=6) with top_one_wall_type="not apply" MUST fail SRF-01.
+    let bph_path = sw.join("packages/build-plate-holder/models/build-plate-holder.bambu.3mf");
+    let bph_raw = std::fs::read(&bph_path).expect("read bph 3mf");
+    let bph_pol = make_package_audit_policy("build-plate-holder", Some(false)).unwrap();
+    let bph_rect = mutate_zip_bytes(&bph_raw, |name, data| {
+        if name == "Metadata/model_settings.config" {
+            let txt = String::from_utf8(data).unwrap();
+            let marker = "<metadata key=\"name\" value=\"slot_fit_test\" />";
+            assert!(txt.contains(marker), "bph marker missing");
+            let patched = txt.replacen(
+                marker,
+                &format!(
+                    "{marker}\n    <metadata key=\"wall_loops\" value=\"6\" />\n    <metadata key=\"top_one_wall_type\" value=\"not apply\" />"
+                ),
+                1,
+            );
+            Some(patched.into_bytes())
+        } else {
+            Some(data)
+        }
+    });
+    let bph_rep =
+        audit_bambu_3mf_static_bytes(&bph_path, &bph_rect, &bph_pol, None, "slide", None).unwrap();
+    assert!(
+        bph_rep
+            .failures
+            .iter()
+            .any(|f| f.contains("SRF-01") && f.contains("slot_fit_test")),
+        "rectangular wl=6 not-apply must fail SRF-01, got {:?}",
+        bph_rep.failures
+    );
+
+    // 4. 'all top' on capsule_cap MUST still fail SRF-01.
+    let cr_alltop = mutate_zip_bytes(&cr_raw, |name, data| {
+        if name == "Metadata/model_settings.config" {
+            let txt = String::from_utf8(data).unwrap();
+            let patched = txt.replacen(
+                "<metadata key=\"top_one_wall_type\" value=\"not apply\" />",
+                "<metadata key=\"top_one_wall_type\" value=\"all top\" />",
+                1,
+            );
+            Some(patched.into_bytes())
+        } else {
+            Some(data)
+        }
+    });
+    let cr_alltop_rep =
+        audit_bambu_3mf_static_bytes(&cr_path, &cr_alltop, &cr_pol, None, "slide", None).unwrap();
+    assert!(
+        cr_alltop_rep.failures.iter().any(|f| f.contains("SRF-01")),
+        "all top must fail SRF-01, got {:?}",
+        cr_alltop_rep.failures
+    );
+
+    // 5. Global top_one_wall_type='not apply' MUST still fail SRF-01.
+    let cr_glob = mutate_zip_bytes(&cr_raw, |name, data| {
+        if name == "Metadata/project_settings.config" {
+            let mut v: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            v["top_one_wall_type"] = serde_json::json!("not apply");
+            Some(serde_json::to_vec_pretty(&v).unwrap())
+        } else {
+            Some(data)
+        }
+    });
+    let cr_glob_rep =
+        audit_bambu_3mf_static_bytes(&cr_path, &cr_glob, &cr_pol, None, "slide", None).unwrap();
+    assert!(
+        cr_glob_rep.failures.iter().any(|f| f.contains("SRF-01")),
+        "global not-apply must fail SRF-01, got {:?}",
+        cr_glob_rep.failures
+    );
 }

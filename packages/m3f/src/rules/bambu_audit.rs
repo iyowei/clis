@@ -25,8 +25,9 @@ use crate::geometry::mesh_integrity::{
 };
 use crate::geometry::seam_contour::analyze_3mf_seam_contours;
 use crate::geometry::surface_patterns::{
-    IRN_INSET_RANGE_MM, IRN_SPACING_RANGE_MM, audit_bottom_surface_pattern_carriers_with_opts,
-    audit_ironing_carriers, audit_top_surface_pattern_carriers_with_opts,
+    IRN_INSET_RANGE_MM, IRN_SPACING_RANGE_MM, TSP_MAX_RADIAL_RUNOUT_DELTA_R, TSP_MIN_CIRCULARITY,
+    audit_bottom_surface_pattern_carriers_with_opts, audit_ironing_carriers,
+    audit_top_surface_pattern_carriers_with_opts,
 };
 use crate::physics::ambient::{AmbientEnvironment, solve_ambient_process_adjustments};
 use crate::physics::ilf_buildup::{
@@ -6977,6 +6978,7 @@ pub fn audit_bambu_3mf_static_bytes(
     }
 
     // 6d-8. Pillar C (RPL-01..03, SRF-01..05)
+    let mut deferred_multiwall_rim_tow: Vec<(i64, String, String)> = Vec::new();
     if pol.enforce_surface_finish_quality {
         if ps.contains_key("ironing_angle") {
             failures.push(
@@ -7304,11 +7306,16 @@ pub fn audit_bambu_3mf_static_bytes(
             }
         }
 
+        let global_tsp = ps
+            .get("top_surface_pattern")
+            .map(value_to_trimmed_string)
+            .unwrap_or_default();
         let mut check_surface_and_ironing_override =
             |label: &str,
              mapping: &BTreeMap<String, String>,
              allow_armor_matte_hilbert: bool,
              is_object_scope: bool,
+             obj_id_for_defer: Option<(i64, &str)>,
              bound_extruders: &BTreeSet<usize>| {
                 if let Some(tss) = mapping.get("top_surface_speed") {
                     for sv in tss.split(',') {
@@ -7357,7 +7364,30 @@ pub fn audit_bambu_3mf_static_bytes(
                         && mapping
                             .get("top_surface_pattern")
                             .is_some_and(|s| s.trim() == "concentric");
-                    if tow != "topmost" && !is_delegated_concentric_walls {
+                    // Multi-wall (>=6 loops) object keeping global/object monotonic pattern may set
+                    // object-level top_one_wall_type='not apply' ONLY when TSP confirms it is a true
+                    // circular annular rim (is_annulus && C_out >= TSP_MIN_CIRCULARITY &&
+                    // delta_R <= TSP_MAX_RADIAL_RUNOUT_DELTA_R), so 'topmost' single-wall stripping
+                    // does not carve a narrow circular rim into diagonal sawtooth (SRF-GC-01).
+                    // Global scope, non-circular objects, and 'all top' remain strictly prohibited.
+                    let candidate_multiwall_rim = is_object_scope
+                        && pol.enforce_top_surface_pattern_tree
+                        && tow == "not apply"
+                        && match mapping.get("top_surface_pattern") {
+                            Some(s) => s.trim() == "monotonic",
+                            None => global_tsp == "monotonic",
+                        }
+                        && mapping
+                            .get("wall_loops")
+                            .and_then(|s| parse_float_str(s))
+                            .is_some_and(|w| w >= 6.0);
+                    if candidate_multiwall_rim && let Some((oid_num, nm_str)) = obj_id_for_defer {
+                        deferred_multiwall_rim_tow.push((
+                            oid_num,
+                            label.to_string(),
+                            format!("{nm_str} top_one_wall_type={tow:?} != 'topmost'"),
+                        ));
+                    } else if tow != "topmost" && !is_delegated_concentric_walls {
                         failures.push(format!(
                             "SRF-01: {label} top_one_wall_type={tow:?} != 'topmost'"
                         ));
@@ -7541,7 +7571,15 @@ pub fn audit_bambu_3mf_static_bytes(
                 .filter(|s| !s.is_empty())
                 .cloned()
                 .unwrap_or_else(|| [1usize].into_iter().collect());
-            check_surface_and_ironing_override(&format!("对象 {nm:?}"), ometa, true, true, &exts);
+            let obj_id_pair = oid_k.parse::<i64>().ok().map(|v| (v, nm));
+            check_surface_and_ironing_override(
+                &format!("对象 {nm:?}"),
+                ometa,
+                true,
+                true,
+                obj_id_pair,
+                &exts,
+            );
         }
         for (&bidx_k, rlist) in &lcr_obj_ranges {
             let base_exts: BTreeSet<usize> = build_idx_to_oid_str
@@ -7568,6 +7606,7 @@ pub fn audit_bambu_3mf_static_bytes(
                     ropts,
                     false,
                     false,
+                    None,
                     &r_exts,
                 );
             }
@@ -8139,6 +8178,31 @@ pub fn audit_bambu_3mf_static_bytes(
             if !surface_warnings.contains(tw) {
                 surface_warnings.push(tw.clone());
             }
+        }
+    }
+    for (oid_num, label, _detail) in &deferred_multiwall_rim_tow {
+        let is_circular_annular_rim = tsp_opt.is_some()
+            && ctx.object_world_meshes.get(oid_num).is_some_and(|mesh| {
+                let base_w_top = (noz_d_brg * 1.05).clamp(0.38, 0.60);
+                crate::geometry::mesh_topology::analyze_top_surface_regions_core(
+                    &mesh.verts,
+                    &mesh.tris,
+                    0.05,
+                    base_w_top,
+                    20.0,
+                )
+                .is_ok_and(|topo| {
+                    topo.regions.iter().any(|r| {
+                        r.is_annulus
+                            && r.outer_circularity >= TSP_MIN_CIRCULARITY - 1e-9
+                            && r.radial_runout_delta_r <= TSP_MAX_RADIAL_RUNOUT_DELTA_R + 1e-9
+                    })
+                })
+            });
+        if !is_circular_annular_rim {
+            failures.push(format!(
+                "SRF-01: {label} top_one_wall_type=\"not apply\" != 'topmost' (仅允许含同心圆环窄缘 C_out>={TSP_MIN_CIRCULARITY:.2}, delta_R<={TSP_MAX_RADIAL_RUNOUT_DELTA_R:.2} 且 wall_loops>=6 的对象保留多墙)"
+            ));
         }
     }
     if let Some(ref bsp_t1) = bsp_opt {
