@@ -2300,14 +2300,41 @@ mod tests {
         g.push_str("; CHANGE_LAYER\n; Z_HEIGHT: 10.00\n; LAYER_HEIGHT: 0.20\n");
         for i in 0..90 {
             let pwm = if i % 2 == 0 { "229.5" } else { "38.25" };
-            g.push_str(&format!("M106 S{pwm}\n"));
+            let x = (i as f64) * 0.5;
+            g.push_str(&format!("M106 S{pwm}\nG1 X{x:.2} Y10 E0.05 F1800\n"));
         }
-        g.push_str("G1 X10 Y10 E0.5 F1800\n");
         let rep = analyze_gcode_text(&g, &inp);
         assert!(rep.max_fan_changes_single_layer > 80);
         assert!(
             rep.failures.iter().any(|f| f.contains("OHC-GC-01")),
             "expected OHC-GC-01 failure, got {:?}",
+            rep.failures
+        );
+    }
+
+    #[test]
+    fn ohc_gc_01_ignores_zero_motion_m106_pairs() {
+        let pol = BambuAuditPolicy {
+            enforce_overhang_cooling_coupling: true,
+            ..BambuAuditPolicy::default()
+        };
+        let inp = AnalyzeGcodeInput::with_policy(5, &pol);
+
+        let mut g = String::from(
+            "M83\n; CHANGE_LAYER\n; Z_HEIGHT: 0.20\n; LAYER_HEIGHT: 0.20\n; FEATURE: Outer wall\nG1 X0 Y0 F1800\nG1 X10 Y0 E0.5 F1800\n",
+        );
+        g.push_str("; CHANGE_LAYER\n; Z_HEIGHT: 10.00\n; LAYER_HEIGHT: 0.20\nM106 S229.5\n");
+        for i in 0..120 {
+            let x = (i as f64) * 0.5;
+            g.push_str(&format!(
+                "G1 X{x:.2} Y10 E0.05 F1800\nM106 S25.5\nM106 S229.5\n"
+            ));
+        }
+        let rep = analyze_gcode_text(&g, &inp);
+        assert_eq!(rep.max_fan_changes_single_layer, 0);
+        assert!(
+            !rep.failures.iter().any(|f| f.contains("OHC-GC-01")),
+            "zero-motion M106 pairs must not trigger OHC-GC-01, got {:?}",
             rep.failures
         );
     }

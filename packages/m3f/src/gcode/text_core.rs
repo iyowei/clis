@@ -335,8 +335,28 @@ pub fn analyze_gcode_text_core(
     let mut overhang_fan_events: usize = 0;
     let mut fan_speed_changes: usize = 0;
     let mut last_fan_pwm: Option<f64> = None;
+    let mut pending_fan_pwm: Option<f64> = None;
     let mut cur_layer_fan_changes: usize = 0;
     let mut max_fan_changes_single_layer: usize = 0;
+
+    let flush_pending_fan = |pending: &mut Option<f64>,
+                             last: &mut Option<f64>,
+                             total_changes: &mut usize,
+                             layer_changes: &mut usize,
+                             ov_events: &mut usize| {
+        if let Some(sv) = pending.take() {
+            if let Some(prev) = *last
+                && (sv - prev).abs() >= fan_delta_pwm
+            {
+                *total_changes += 1;
+                *layer_changes += 1;
+            }
+            *last = Some(sv);
+            if detect_overhang_surge && sv >= surge_pwm_thresh {
+                *ov_events += 1;
+            }
+        }
+    };
 
     let mut layer_count: usize = 0;
     let mut observed_lhs_i: FxHashSet<i64> = FxHashSet::default();
@@ -410,6 +430,13 @@ pub fn analyze_gcode_text_core(
             {
                 seen_any_end_macro = true;
             } else if line.starts_with("; CHANGE_LAYER") || line.starts_with("; LAYER_CHANGE") {
+                flush_pending_fan(
+                    &mut pending_fan_pwm,
+                    &mut last_fan_pwm,
+                    &mut fan_speed_changes,
+                    &mut cur_layer_fan_changes,
+                    &mut overhang_fan_events,
+                );
                 in_body = true;
                 if cur_layer_fan_changes > max_fan_changes_single_layer {
                     max_fan_changes_single_layer = cur_layer_fan_changes;
@@ -580,6 +607,7 @@ pub fn analyze_gcode_text_core(
             let mut de = 0.0_f64;
             let mut has_e = false;
             let mut has_z_tok = false;
+            let mut has_x_or_y = false;
             let mut iv = 0.0_f64;
             let mut jv = 0.0_f64;
 
@@ -593,8 +621,14 @@ pub fn analyze_gcode_text_core(
                     _ => continue,
                 };
                 match tb[0] {
-                    b'X' => nx = fv,
-                    b'Y' => ny = fv,
+                    b'X' => {
+                        nx = fv;
+                        has_x_or_y = true;
+                    }
+                    b'Y' => {
+                        ny = fv;
+                        has_x_or_y = true;
+                    }
                     b'Z' => {
                         nz = fv;
                         has_z_tok = true;
@@ -613,6 +647,16 @@ pub fn analyze_gcode_text_core(
                     b'J' => jv = fv,
                     _ => {}
                 }
+            }
+
+            if has_x_or_y || has_z_tok || has_e {
+                flush_pending_fan(
+                    &mut pending_fan_pwm,
+                    &mut last_fan_pwm,
+                    &mut fan_speed_changes,
+                    &mut cur_layer_fan_changes,
+                    &mut overhang_fan_events,
+                );
             }
 
             if has_e && de < -0.05 {
@@ -1160,16 +1204,9 @@ pub fn analyze_gcode_text_core(
             if p_idx == 1
                 && let Some(sv) = s_val
             {
-                if let Some(prev) = last_fan_pwm
-                    && (sv - prev).abs() >= fan_delta_pwm
-                {
-                    fan_speed_changes += 1;
-                    cur_layer_fan_changes += 1;
-                }
-                last_fan_pwm = Some(sv);
-                if detect_overhang_surge && sv >= surge_pwm_thresh {
-                    overhang_fan_events += 1;
-                }
+                // Buffer consecutive zero-motion M106 P1 commands so Bambu Studio's
+                // back-to-back normal/overhang emit pairs collapse to their effective PWM.
+                pending_fan_pwm = Some(sv);
             }
             continue;
         }
@@ -1207,34 +1244,59 @@ pub fn analyze_gcode_text_core(
                 continue;
             }
             if p_idx == 1 {
-                if let Some(prev) = last_fan_pwm
-                    && prev >= fan_delta_pwm
-                {
-                    fan_speed_changes += 1;
-                    cur_layer_fan_changes += 1;
-                }
-                last_fan_pwm = Some(0.0);
+                pending_fan_pwm = Some(0.0);
             }
             continue;
         }
         if !in_body {
             continue;
         }
+        if code.starts_with("G4") {
+            flush_pending_fan(
+                &mut pending_fan_pwm,
+                &mut last_fan_pwm,
+                &mut fan_speed_changes,
+                &mut cur_layer_fan_changes,
+                &mut overhang_fan_events,
+            );
+            continue;
+        }
         if cb[0] == b'T'
             && cb.len() >= 2
             && let Ok(tool_num) = code[1..].parse::<u32>()
         {
+            flush_pending_fan(
+                &mut pending_fan_pwm,
+                &mut last_fan_pwm,
+                &mut fan_speed_changes,
+                &mut cur_layer_fan_changes,
+                &mut overhang_fan_events,
+            );
             if tool_num < 255 {
                 filament_change_count += 1;
             }
             continue;
         }
         if code.starts_with("M400 U1") {
+            flush_pending_fan(
+                &mut pending_fan_pwm,
+                &mut last_fan_pwm,
+                &mut fan_speed_changes,
+                &mut cur_layer_fan_changes,
+                &mut overhang_fan_events,
+            );
             pause_count_gcode += 1;
             continue;
         }
     }
 
+    flush_pending_fan(
+        &mut pending_fan_pwm,
+        &mut last_fan_pwm,
+        &mut fan_speed_changes,
+        &mut cur_layer_fan_changes,
+        &mut overhang_fan_events,
+    );
     if cur_layer_fan_changes > max_fan_changes_single_layer {
         max_fan_changes_single_layer = cur_layer_fan_changes;
     }
