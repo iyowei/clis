@@ -1469,7 +1469,7 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
             .as_deref()
             .unwrap_or("plate");
         failures.push(format!(
-            "盘 {plate_id}: SRF-GC-01 对象 {oid_disp} 第 {} 层 (Z={:.2}mm) 顶面检出 {} 次短距急折返锯齿 ({}/{} 段, {:.1}%) — 疑似窄环槽使用 monotonic 45° 斜线切碎, 请在对象级改用 top_surface_pattern='concentric' (+ top_one_wall_type='not apply')",
+            "盘 {plate_id}: SRF-GC-01 对象 {oid_disp} 第 {} 层 (Z={:.2}mm) 顶面检出 {} 次短距急折返锯齿 ({}/{} 段, {:.1}%) — 疑似窄环槽/斜角边界将 monotonic 45° 斜线切碎; 若 TSP-01 放行 concentric 则可在对象级设 top_surface_pattern='concentric' (+ top_one_wall_type='not apply'), 若为 M1_MONOTONIC_REQUIRED (禁 concentric) 请改调 infill_direction (如 90°)、top_surface_line_width (如 0.44 mm) 或顶面层高",
             raw.top_surface_shatter_layer,
             raw.top_surface_shatter_z_mm,
             raw.top_surface_shatter_reversals,

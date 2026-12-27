@@ -421,7 +421,7 @@ pub fn english_gate_family_summary(code: &str) -> Option<&'static str> {
             "Multi-wall annular shoulder leaves a near-closure crescent sliver (often from helical/multi-start thread bore variation); increase object-level wall_loops to close it cleanly",
         ),
         "SRF-GC-01" => Some(
-            "Stage-2 top surface shattered into short high-angle monotonic zigzags; set object-level top_surface_pattern=\"concentric\" and top_one_wall_type=\"not apply\"",
+            "Stage-2 top surface shattered into short high-angle monotonic zigzags; use object-level top_surface_pattern=\"concentric\" (+ top_one_wall_type=\"not apply\") only when TSP-01 allows concentric, or adjust infill_direction / top_surface_line_width / top layer height on M1_MONOTONIC_REQUIRED objects",
         ),
         "OHC-GC-01" => Some(
             "Single-layer part-cooling fan thrash burst exceeded threshold; adjust overhang fan threshold or simplify dense overhang transitions",

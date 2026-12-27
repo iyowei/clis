@@ -380,9 +380,9 @@ const FIX_RULES: &[(&str, &str, &str, &str, bool)] = &[
     ),
     (
         "SRF-GC-01",
-        "top_surface_pattern / top_one_wall_type (object level)",
-        "窄环/墙圈收窄顶面在 <object> 级设置 top_surface_pattern='concentric' 与 top_one_wall_type='not apply', 消除 monotonic 45° 锯齿碎线",
-        "窄弧槽内连续同心弧线替代短距急折返锯齿",
+        "infill_direction / top_surface_line_width (or top_surface_pattern when TSP-01 allows)",
+        "仅当 TSP-01 放行 concentric 时在 <object> 级设 top_surface_pattern='concentric' + top_one_wall_type='not apply'; 对 M1_MONOTONIC_REQUIRED 对象严禁强改 concentric, 改调 infill_direction (如 90°)、top_surface_line_width (如 0.44 mm) 或顶面层高",
+        "消除短距急折返锯齿且保持 TSP-01 拓扑合规",
         true,
     ),
     (
