@@ -41,25 +41,31 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config cmake nasm libclang-dev \
+            pkg-config cmake nasm mold libclang-dev \
             libegl-dev libgl-dev libx11-dev libxkbcommon-dev \
             libxcb1-dev libxrandr-dev libxfixes-dev \
             libwayland-dev libpipewire-0.3-dev libspa-0.2-dev \
             libdbus-1-dev libgbm-dev libdrm-dev
+      - name: Configure Linux mold linker
+        if: hashFiles('Cargo.toml') != ''
+        run: |
+          probe="${RUNNER_TEMP}/mold-check"
+          if command -v mold >/dev/null 2>&1 && printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld=mold -o "$probe" 2>/dev/null; then
+            rm -f "$probe"
+            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+            echo "Enabled mold linker: $(mold --version)"
+          else
+            rm -f "$probe"
+            echo "mold unavailable or unsupported by cc; using default linker"
+          fi
       - name: Ensure Rust toolchain components
         if: hashFiles('Cargo.toml') != ''
         run: rustup component add rustfmt clippy
       - name: Cache Cargo artifacts
         if: hashFiles('Cargo.toml') != ''
-        uses: actions/cache@v5
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          cache-on-failure: 'true'
       - name: Install
         run: bun install --frozen-lockfile
       # 验证组 (步骤集合的单一事实来源在 scripts/ci.ts, 与本地全链 / Release 前置门禁同集合)
@@ -117,15 +123,9 @@ jobs:
         run: rustup component add rustfmt clippy
       - name: Cache Cargo artifacts
         if: hashFiles('Cargo.toml') != ''
-        uses: actions/cache@v5
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~\.cargo\registry
-            ~\.cargo\git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          cache-on-failure: 'true'
       - name: Install
         run: bun install --frozen-lockfile
       - name: Verify Windows (ci.ts --verify-windows)
@@ -158,15 +158,9 @@ jobs:
         run: rustup component add rustfmt clippy
       - name: Cache Cargo artifacts
         if: hashFiles('Cargo.toml') != ''
-        uses: actions/cache@v5
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          cache-on-failure: 'true'
       - name: Install
         run: bun install --frozen-lockfile
       - name: Verify macOS (ci.ts --verify-macos)

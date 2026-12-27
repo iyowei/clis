@@ -88,8 +88,9 @@
    - [scripts/ci.ts](../../scripts/ci.ts) 的 `STEPS` 登记 `lint:rust` (携带 `whenExists: 'scripts/lint-rust.ts'`), 并在 Linux (`--verify`)、Windows (`--verify-windows`) 与 macOS (`--verify-macos`) 三组同步触发;
    - [lefthook.yml](../../lefthook.yml) 的 `pre-commit` 新增仅匹配 `*.rs` 的 `fmt-rs` 钩子, 通过存在性判定 `existsSync('scripts/lint-rust.ts')` 后运行 `cargo fmt` 并自动 `stage_fixed: true`, 对只写 TS 的提交零耗时影响。
 3. **GitHub Actions 三平台工具链 (已接入 `.github/workflows/ci.yml`, 统一以 `if: hashFiles('Cargo.toml') != ''` 守卫以兼容纯 TS 脚手架新仓)**:
-   - `verify` (`ubuntu-latest`)、`verify-windows` (`windows-latest`) 与 `verify-macos` (`macos-latest`) 均设 `timeout-minutes: 30`, 自动补齐 `rustup component add rustfmt clippy` 并经 `actions/cache@v5` 按 `Cargo.lock` 缓存 `~/.cargo/registry`、`~/.cargo/git` 与 `target`; `scripts/lint-rust.ts` 为 `cargo clippy` / `cargo test` 设 `900_000ms` 超时以兜底冷启动原生编解码编译;
-   - 平台原生构建依赖按 OS 精确注入: Linux 装 `pkg-config`、`cmake`、`nasm`、`libclang-dev`、`libegl-dev`、`libgl-dev`、`libx11-dev`、`libxkbcommon-dev`、`libxcb1-dev`、`libxrandr-dev`、`libxfixes-dev`、`libwayland-dev`、`libpipewire-0.3-dev`、`libspa-0.2-dev`、`libdbus-1-dev`、`libgbm-dev`、`libdrm-dev`; Windows 装 `nasm` + `perl` (含 Defender 排除 `$env:USERPROFILE\.cargo`); macOS 按需确保 `nasm`。
+   - `verify` (`ubuntu-latest`)、`verify-windows` (`windows-latest`) 与 `verify-macos` (`macos-latest`) 均设 `timeout-minutes: 30`, 自动补齐 `rustup component add rustfmt clippy` 并经 `Swatinem/rust-cache@v2` (`cache-on-failure: 'true'`) 自动按工具链、`RUSTFLAGS` 与 `Cargo.lock` 切键缓存并裁剪失效依赖; `scripts/lint-rust.ts` 为 `cargo clippy` / `cargo test` 设 `900_000ms` 超时以兜底冷启动原生编解码编译;
+   - 平台原生构建依赖按 OS 精确注入: Linux 装 `pkg-config`、`cmake`、`nasm`、`mold` (经 `cc -fuse-ld=mold` 自探针验证通过后写入 `RUSTFLAGS` 加速链接, 否则安全回退默认链接器)、`libclang-dev`、`libegl-dev`、`libgl-dev`、`libx11-dev`、`libxkbcommon-dev`、`libxcb1-dev`、`libxrandr-dev`、`libxfixes-dev`、`libwayland-dev`、`libpipewire-0.3-dev`、`libspa-0.2-dev`、`libdbus-1-dev`、`libgbm-dev`、`libdrm-dev`; Windows 装 `nasm` + `perl` (含 Defender 排除 `$env:USERPROFILE\.cargo`); macOS 按需确保 `nasm`。
+   - 根 `Cargo.toml` 同时保留 `[profile.release]` (`lto = "fat"`, `codegen-units = 1`, 用于正式交付) 与 `[profile.release-fast]` (`inherits = "release"`, `lto = "thin"`, `codegen-units = 16`, 用于本地高频端到端优化验证)。
 4. **`create-clis` 零泄漏守卫**:
    - [template-manifest.ts](../../packages/create-clis/scripts/template-manifest.ts) 采用纯白名单制, `Cargo.toml`、`scripts/lint-rust.ts` 与任何 Rust 包目录默认**不入模**;
    - `whenExists: 'scripts/lint-rust.ts'` 保证快照进新仓的 `scripts/ci.ts` 与 `lefthook.yml` 在纯 TS 新工程下自动静默跳过。
@@ -134,3 +135,4 @@ Rust CLI 工具不通过 npm registry 与 `.mjs` 垫片包装分发, 避免额�
 | 2026-12-18 | 新增 §4.5「原生 CLI 性能、内存与安全交付基线」, 将产物新鲜度与 `taut` 门禁、FFI `catch_unwind` / `unsafe` 自包含校验、Unix 私有目录/文件防软链与有界读取、长生命周期子进程回收及平台条件依赖沉淀为全仓原生 CLI 通用规范       |
 | 2026-12-19 | 同步 §4.3 GitHub Actions 三平台 Rust CI 正式落地状态 (`hashFiles('Cargo.toml') != ''` 守卫、Linux `libegl-dev`/`libpipewire-0.3-dev`/`cmake`/`nasm`、Windows `nasm`+`perl`、Cargo `target` 缓存与 `900s` `lint-rust.ts` 超时) |
 | 2026-12-22 | 新增 §3.6~3.9: 固化 `fan-cli` 级视觉体系与零黑话诊断、有界缓存 TTL 治理 (`cache`)、Rayon 多核确定性并行 (`-j 0 == -j 1`) 以及 `bun run new:tool <name> --lang rust` (`ts`/`rust` 协商脚手架) 全仓标准                         |
+| 2026-12-27 | §4.3 升级三端 Cargo 缓存至 `Swatinem/rust-cache@v2` (`cache-on-failure: 'true'`), Linux `verify` 接入 `mold` 链接器自探针加速, 根 `Cargo.toml` 新增 `[profile.release-fast]` (薄 LTO + 16 codegen-units) 供本地高频验证       |

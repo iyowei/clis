@@ -19,3 +19,9 @@ all = { level = "warn", priority = -1 }
 lto = "fat"
 strip = "symbols"
 codegen-units = 1
+
+# 日常端到端性能验证快速优化档 (正式交付仍用 [profile.release])
+[profile.release-fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
