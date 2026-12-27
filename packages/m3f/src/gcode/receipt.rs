@@ -156,6 +156,18 @@ pub fn build_slice_audit_receipt(
                 json!(round_n(pl.top_surface_q_p95_mm3s, 4)),
             );
             m.insert(
+                "top_surface_shatter_reversals".into(),
+                json!(pl.top_surface_shatter_reversals),
+            );
+            m.insert(
+                "top_surface_shatter_reversal_pct".into(),
+                json!(round_n(pl.top_surface_shatter_reversal_pct, 2)),
+            );
+            m.insert(
+                "max_fan_changes_single_layer".into(),
+                json!(pl.max_fan_changes_single_layer),
+            );
+            m.insert(
                 "bottom_surface_q_p95_mm3s".into(),
                 json!(round_n(pl.bottom_surface_q_p95_mm3s, 4)),
             );

@@ -417,6 +417,12 @@ pub fn english_gate_family_summary(code: &str) -> Option<&'static str> {
         "TSP-04" => Some(
             "Multi-wall concentric ring requires object-level top_one_wall_type=\"not apply\" so top walls match seamless concentric bottom walls",
         ),
+        "SRF-GC-01" => Some(
+            "Stage-2 top surface shattered into short high-angle monotonic zigzags; set object-level top_surface_pattern=\"concentric\" and top_one_wall_type=\"not apply\"",
+        ),
+        "OHC-GC-01" => Some(
+            "Single-layer part-cooling fan thrash burst exceeded threshold; adjust overhang fan threshold or simplify dense overhang transitions",
+        ),
         "ENUM-01" => Some(
             "Exhaustive per-plate and per-object rule-domain audit coverage is incomplete (one or more objects missed an active static linter domain)",
         ),

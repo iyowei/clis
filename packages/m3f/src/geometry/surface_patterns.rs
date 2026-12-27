@@ -30,6 +30,7 @@ pub const TSP_MIN_CIRCULARITY: f64 = 0.96;
 pub const TSP_MAX_RADIAL_RUNOUT_DELTA_R: f64 = 0.04;
 pub const TSP_MAX_CONCENTRICITY_ECCENTRICITY: f64 = 0.10;
 pub const TSP_MAX_NARROW_RING_CORE_WIDTH_FACTOR: f64 = 8.0;
+pub const TSP_WALL_CONSUMED_SLIT_FACTOR: f64 = 2.5;
 pub const TSP_MIN_ELIGIBLE_AREA_RATIO: f64 = 0.70;
 pub const TSP_MIN_SOLID_DISC_TOP_SHELL_MM: f64 = 1.0;
 pub const TSP_MAX_SPARSE_DISC_RADIUS_MM: f64 = 50.0;
@@ -373,10 +374,12 @@ pub fn solve_top_surface_pattern_budget(
         && delta_r_in <= TSP_MAX_RADIAL_RUNOUT_DELTA_R + 1e-9
         && e_conc <= TSP_MAX_CONCENTRICITY_ECCENTRICITY + 1e-9;
 
+    let wall_consumed_slit =
+        !wide_sparse_core && w_span <= TSP_WALL_CONSUMED_SLIT_FACTOR * w_top + 1e-9;
     if is_annulus
         && outer_circle_ok
         && inner_circle_ok
-        && w_core <= TSP_MAX_NARROW_RING_CORE_WIDTH_FACTOR * w_top + 1e-9
+        && (w_core <= TSP_MAX_NARROW_RING_CORE_WIDTH_FACTOR * w_top + 1e-9 || wall_consumed_slit)
         && elig_ratio >= TSP_MIN_ELIGIBLE_AREA_RATIO - 1e-9
     {
         let chi_zip = if w_core > 1e-6 {
@@ -385,6 +388,16 @@ pub fn solve_top_surface_pattern_budget(
             0.0
         };
         let hoop_gain = round_n(1.0 / TSP_HOOP_SIDE_WELD_EFFICIENCY, 4);
+        let rat = if w_core <= TSP_MAX_NARROW_RING_CORE_WIDTH_FACTOR * w_top + 1e-9 {
+            format!(
+                "R1 窄同心圆环 (C_out={c_out:.4}, delta_R={delta_r:.4}, w_core={w_core:.2} mm): 推荐 concentric"
+            )
+        } else {
+            format!(
+                "R1 墙圈收窄圆环 (C_out={c_out:.4}, delta_R={delta_r:.4}, w_ring={w_ring:.2} mm, wall_loops={wall_loops}, w_span={w_span:.2} mm <= {:.2} mm): 推荐 concentric 消除斜线锯齿",
+                TSP_WALL_CONSUMED_SLIT_FACTOR * w_top
+            )
+        };
         return Ok(TopSurfacePatternBudgetReport {
             region_class: REGION_CLASS_R1.into(),
             recommended_pattern: "concentric".into(),
@@ -403,9 +416,7 @@ pub fn solve_top_surface_pattern_budget(
             zero_zipper_turn_voids: true,
             t0_locked: false,
             t0_lock_reasons: Vec::new(),
-            rationale: format!(
-                "R1 窄同心圆环 (C_out={c_out:.4}, delta_R={delta_r:.4}, w_core={w_core:.2} mm): 推荐 concentric"
-            ),
+            rationale: rat,
             provisional_pending_s7_physical: true,
         });
     }
@@ -504,15 +515,38 @@ pub fn solve_top_surface_pattern_for_mesh(
         });
     };
 
+    // Compute effective shell thickness so axisymmetric annuli whose remaining channel after
+    // `wall_loops` collapses to a narrow slit (`w_span <= 2.5 * w_top_mm`) count as narrow rings
+    // rather than falsely failing `w_core <= 8 * w_top_mm` by a fraction of a millimeter.
+    let s_iw_eff = line_spacing_mm(w_inner_wall_mm, layer_height_mm);
+    let t_shell_sub_eff = w_outer_wall_mm + ((wall_loops.saturating_sub(1)) as f64) * s_iw_eff;
+    let total_top_area_eff: f64 = topo.regions.iter().map(|r| r.area_mm2).sum();
+    let is_wall_consumed_or_narrow_ring = |r: &crate::geometry::mesh_topology::TopSurfaceRegion| {
+        r.is_eligible_narrow_ring
+            || (r.is_annulus
+                && (r.annulus_width_mm - 2.0 * t_shell_sub_eff).max(0.0)
+                    <= TSP_WALL_CONSUMED_SLIT_FACTOR * w_top_mm + 1e-9)
+    };
+    let eff_narrow_ring_ratio = if total_top_area_eff > 1e-9 {
+        let elig_area: f64 = topo
+            .regions
+            .iter()
+            .filter(|r| is_wall_consumed_or_narrow_ring(r))
+            .map(|r| r.area_mm2)
+            .sum();
+        (elig_area / total_top_area_eff).clamp(0.0, 1.0)
+    } else {
+        topo.eligible_narrow_ring_area_ratio
+    };
+
     // R1+D1 composite axisymmetric cup/tailcap
     let r1_regions: Vec<_> = topo
         .regions
         .iter()
-        .filter(|r| r.is_eligible_narrow_ring)
+        .filter(|r| is_wall_consumed_or_narrow_ring(r))
         .collect();
     let d1_regions: Vec<_> = topo.regions.iter().filter(|r| r.is_solid_disc).collect();
-    let combined_ratio =
-        (topo.eligible_narrow_ring_area_ratio + topo.solid_disc_area_ratio).min(1.0);
+    let combined_ratio = (eff_narrow_ring_ratio + topo.solid_disc_area_ratio).min(1.0);
     if !r1_regions.is_empty()
         && !d1_regions.is_empty()
         && combined_ratio >= TSP_MIN_ELIGIBLE_AREA_RATIO - 1e-9
@@ -641,11 +675,11 @@ pub fn solve_top_surface_pattern_for_mesh(
     }
 
     let elig_ratio = if pr.is_annulus {
-        topo.eligible_narrow_ring_area_ratio
+        eff_narrow_ring_ratio
     } else if pr.is_solid_disc {
         topo.solid_disc_area_ratio
     } else {
-        topo.eligible_narrow_ring_area_ratio
+        eff_narrow_ring_ratio
     };
 
     solve_top_surface_pattern_budget(
@@ -1042,8 +1076,10 @@ pub fn audit_top_surface_pattern_carriers_with_opts(
             let bottom_full_walls = eff_one_wall_first == "0" || eff_one_wall_first.is_empty();
             let walls_fill_ring =
                 budget.w_ring_mm > 0.0 && (2.0 * (n_wall as f64) * w_iw) >= budget.w_ring_mm - 1e-6;
-            if budget.region_class == REGION_CLASS_R1_SPLIT
-                && n_wall >= 6
+            if matches!(
+                budget.region_class.as_str(),
+                REGION_CLASS_R1 | REGION_CLASS_R1_SPLIT
+            ) && n_wall >= 6
                 && bottom_full_walls
                 && walls_fill_ring
                 && eff_tow == "topmost"
@@ -2266,6 +2302,56 @@ mod split_ring_surface_tests {
             &verts, &tris, 0.05, 0.42, 20.0, 0.45, 0.50, 6, 0.20, 1.2, 0.15, 0.45, false,
         )
         .expect("rect frame budget");
+        assert_eq!(rep.region_class, REGION_CLASS_M1);
+        assert_eq!(rep.recommended_pattern, "monotonic");
+    }
+
+    fn make_closed_annulus_top_mesh(
+        r_in: f64,
+        r_out: f64,
+        z_top: f64,
+        n_seg: usize,
+    ) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+        let mut verts = Vec::with_capacity(n_seg * 2);
+        let mut tris = Vec::with_capacity(n_seg * 2);
+        for i in 0..n_seg {
+            let a = (2.0 * std::f64::consts::PI) * (i as f64 / n_seg as f64);
+            verts.push([r_in * a.cos(), r_in * a.sin(), z_top]);
+            verts.push([r_out * a.cos(), r_out * a.sin(), z_top]);
+        }
+        for i in 0..n_seg {
+            let nxt = (i + 1) % n_seg;
+            let i0 = (2 * i) as u32;
+            let o0 = (2 * i + 1) as u32;
+            let i1 = (2 * nxt) as u32;
+            let o1 = (2 * nxt + 1) as u32;
+            tris.push([i0, o0, o1]);
+            tris.push([i0, o1, i1]);
+        }
+        (verts, tris)
+    }
+
+    #[test]
+    fn wall_consumed_annulus_classifies_as_r1_and_recommends_concentric() {
+        // Mirrors trigger_dial_nut shoulder (r_in=8.45, r_out=12.72, w_ring=4.27, w_core=3.43 > 8*0.42)
+        // with wall_loops=10 collapsing remaining Top surface channel to a narrow slit.
+        let (verts, tris) = make_closed_annulus_top_mesh(8.45, 12.72, 10.65, 128);
+        let rep = solve_top_surface_pattern_for_mesh(
+            &verts, &tris, 0.05, 0.42, 20.0, 0.45, 0.50, 10, 0.20, 1.2, 0.15, 0.45, false,
+        )
+        .expect("wall-consumed annulus budget");
+        assert_eq!(rep.region_class, REGION_CLASS_R1);
+        assert_eq!(rep.recommended_pattern, "concentric");
+        assert!(rep.allowed_patterns.iter().any(|p| p == "concentric"));
+    }
+
+    #[test]
+    fn wide_annulus_with_normal_walls_stays_m1_monotonic() {
+        let (verts, tris) = make_closed_annulus_top_mesh(8.0, 20.0, 10.0, 128);
+        let rep = solve_top_surface_pattern_for_mesh(
+            &verts, &tris, 0.05, 0.42, 20.0, 0.45, 0.50, 4, 0.20, 1.2, 0.15, 0.45, false,
+        )
+        .expect("wide annulus budget");
         assert_eq!(rep.region_class, REGION_CLASS_M1);
         assert_eq!(rep.recommended_pattern, "monotonic");
     }

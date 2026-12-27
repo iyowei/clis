@@ -185,6 +185,12 @@ pub struct RawGcodeTextMetrics {
     pub normal_layer_fan_p50_pct: f64,
     pub normal_layer_fan_p90_pct: f64,
     pub inner_wall_q_p95_mm3_s: f64,
+    pub top_surface_shatter_object_id: Option<String>,
+    pub top_surface_shatter_layer: usize,
+    pub top_surface_shatter_z_mm: f64,
+    pub top_surface_shatter_segs: usize,
+    pub top_surface_shatter_reversals: usize,
+    pub top_surface_shatter_reversal_pct: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -379,6 +385,9 @@ pub fn analyze_gcode_text_core(
     let mut thin_aspect_samples: Vec<(f64, f64)> = Vec::with_capacity(32768);
     let mut thin_aspect_e_total = 0.0_f64;
     let mut thin_aspect_overwide_e = 0.0_f64;
+    let mut top_surface_prev_end_tan: Option<(f64, f64, f64)> = None;
+    let mut top_surface_layer_stats: FxHashMap<(String, usize), (f64, usize, usize)> =
+        FxHashMap::default();
     let one_minus_pi_4 = 1.0 - PI / 4.0;
     let tau = 2.0 * PI;
 
@@ -419,6 +428,7 @@ pub fn analyze_gcode_text_core(
                 cur_layer_outer_qs_all.clear();
                 ow_z_up_len = 0.0;
                 ow_z_eq_tail_len = 0.0;
+                top_surface_prev_end_tan = None;
                 layer_count += 1;
                 layer_base_h_set = false;
                 cur_feat_lh = 0.0;
@@ -433,6 +443,7 @@ pub fn analyze_gcode_text_core(
                 cur_obj_id = oid;
                 ow_z_up_len = 0.0;
                 ow_z_eq_tail_len = 0.0;
+                top_surface_prev_end_tan = None;
                 if let Some(zh) = cur_z_height {
                     if let Some(&prev_z) = obj_last_z.get(oid) {
                         if zh > prev_z + 1e-4 {
@@ -453,6 +464,7 @@ pub fn analyze_gcode_text_core(
                 cur_feat = rest.trim();
                 ow_z_up_len = 0.0;
                 ow_z_eq_tail_len = 0.0;
+                top_surface_prev_end_tan = None;
             } else if in_body && line.starts_with("; LINE_WIDTH:") {
                 if let Some(lw) = parse_f64_trim(&line["; LINE_WIDTH:".len()..])
                     && lw > 0.0
@@ -605,6 +617,7 @@ pub fn analyze_gcode_text_core(
 
             if has_e && de < -0.05 {
                 retracted = true;
+                top_surface_prev_end_tan = None;
             }
             if has_e && de > 1e-6 && !in_config_block {
                 if past_last_end_macro {
@@ -675,6 +688,52 @@ pub fn analyze_gcode_text_core(
                 };
 
                 let mut is_scarf_taper_seg = false;
+                if layer_count >= 2 && cur_feat == "Top surface" && ds > 1e-4 {
+                    let tangents = if g_byte == b'0' || g_byte == b'1' {
+                        let tx = (nx - x) / ds;
+                        let ty = (ny - y) / ds;
+                        Some(((tx, ty), (tx, ty)))
+                    } else {
+                        let cx = x + iv;
+                        let cy = y + jv;
+                        let rx0 = x - cx;
+                        let ry0 = y - cy;
+                        let rx1 = nx - cx;
+                        let ry1 = ny - cy;
+                        let r0 = rx0.hypot(ry0);
+                        let r1 = rx1.hypot(ry1);
+                        if r0 > 1e-6 && r1 > 1e-6 {
+                            let (st, et) = if g_byte == b'2' {
+                                ((ry0 / r0, -rx0 / r0), (ry1 / r1, -rx1 / r1))
+                            } else {
+                                ((-ry0 / r0, rx0 / r0), (-ry1 / r1, rx1 / r1))
+                            };
+                            Some((st, et))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(((sux, suy), (eux, euy))) = tangents {
+                        let oid_key = if cur_obj_id.is_empty() {
+                            "plate".to_string()
+                        } else {
+                            cur_obj_id.to_string()
+                        };
+                        let z_now = cur_z_height.unwrap_or(nz);
+                        let entry = top_surface_layer_stats
+                            .entry((oid_key, layer_count))
+                            .or_insert((z_now, 0, 0));
+                        entry.0 = z_now;
+                        entry.1 += 1;
+                        if let Some((pux, puy, pds)) = top_surface_prev_end_tan {
+                            let dot = pux * sux + puy * suy;
+                            if dot < -0.35 && pds.min(ds) < 0.85 && pds.max(ds) < 2.0 {
+                                entry.2 += 1;
+                            }
+                        }
+                        top_surface_prev_end_tan = Some((eux, euy, ds));
+                    }
+                }
                 if cur_feat == "Outer wall" && ds > 1e-5 {
                     let dz_ow = nz - zc;
                     if has_z_tok && dz_ow > 1e-6 {
@@ -922,6 +981,7 @@ pub fn analyze_gcode_text_core(
                 if ds_xy >= 0.05 && !(has_e && de < 0.0) {
                     ow_z_up_len = 0.0;
                     ow_z_eq_tail_len = 0.0;
+                    top_surface_prev_end_tan = None;
                 }
                 if layer_count >= 2 && ds_xy > 2.5 {
                     long_travel_count += 1;
@@ -1518,6 +1578,31 @@ pub fn analyze_gcode_text_core(
         0.0
     };
 
+    let mut top_surface_shatter_object_id: Option<String> = None;
+    let mut top_surface_shatter_layer = 0usize;
+    let mut top_surface_shatter_z_mm = 0.0_f64;
+    let mut top_surface_shatter_segs = 0usize;
+    let mut top_surface_shatter_reversals = 0usize;
+    let mut top_surface_shatter_reversal_pct = 0.0_f64;
+    for ((oid, lay), (zm, segs, revs)) in top_surface_layer_stats {
+        if segs < 20 {
+            continue;
+        }
+        let pct = 100.0 * (revs as f64) / (segs as f64);
+        if revs > top_surface_shatter_reversals
+            || (revs == top_surface_shatter_reversals && pct > top_surface_shatter_reversal_pct)
+        {
+            top_surface_shatter_object_id = Some(oid);
+            top_surface_shatter_layer = lay;
+            top_surface_shatter_z_mm = zm;
+            top_surface_shatter_segs = segs;
+            top_surface_shatter_reversals = revs;
+            top_surface_shatter_reversal_pct = pct;
+        }
+    }
+    let top_surface_shatter_z_mm = round_ndigits(top_surface_shatter_z_mm, 1000.0);
+    let top_surface_shatter_reversal_pct = round_ndigits(top_surface_shatter_reversal_pct, 100.0);
+
     let feat_e_sorted: BTreeMap<String, f64> = feat_e.into_iter().collect();
 
     RawGcodeTextMetrics {
@@ -1572,5 +1657,11 @@ pub fn analyze_gcode_text_core(
         normal_layer_fan_p50_pct,
         normal_layer_fan_p90_pct,
         inner_wall_q_p95_mm3_s,
+        top_surface_shatter_object_id,
+        top_surface_shatter_layer,
+        top_surface_shatter_z_mm,
+        top_surface_shatter_segs,
+        top_surface_shatter_reversals,
+        top_surface_shatter_reversal_pct,
     }
 }

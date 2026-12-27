@@ -372,6 +372,20 @@ const FIX_RULES: &[(&str, &str, &str, &str, bool)] = &[
         true,
     ),
     (
+        "SRF-GC-01",
+        "top_surface_pattern / top_one_wall_type (object level)",
+        "窄环/墙圈收窄顶面在 <object> 级设置 top_surface_pattern='concentric' 与 top_one_wall_type='not apply', 消除 monotonic 45° 锯齿碎线",
+        "窄弧槽内连续同心弧线替代短距急折返锯齿",
+        true,
+    ),
+    (
+        "OHC-GC-01",
+        "overhang_fan_threshold / overhang_fan_speed",
+        "排查高频悬垂/锯齿特征引发的单层风扇 PWM 狂抖, 适当提高悬垂冷却阈值或平滑几何细分",
+        "风扇转速热惯性边界防单层高频振荡",
+        false,
+    ),
+    (
         "ENUM-01",
         "plates_inventory / model_settings.config",
         "确保 3MF 内每一盘的每一个实体对象均映射到显式 <plate>、含有效世界网格并 100% 通过全部静态规则域穷举扫描",

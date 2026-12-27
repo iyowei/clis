@@ -16,7 +16,7 @@ use crate::archive::context::ThreeMFArchiveContext;
 use crate::archive::zip::{ZipArchive, ZipReadLimits};
 use crate::geometry::surface_patterns::{
     audit_bottom_surface_pattern_carriers_with_opts, audit_ironing_carriers,
-    audit_top_surface_pattern_carriers,
+    audit_top_surface_pattern_carriers_with_opts,
 };
 use crate::physics::ambient::{
     AmbientEnvironment, ambient_from_snapshot, fetch_or_resolve_ambient_environment,
@@ -1823,7 +1823,9 @@ pub fn audit_3mf_preflight(
                             },
                             || {
                                 (!pol_proxy.enforce_top_surface_pattern_tree).then(|| {
-                                    audit_top_surface_pattern_carriers(&proxy_ctx, true, 0.05, 20.0)
+                                    audit_top_surface_pattern_carriers_with_opts(
+                                        &proxy_ctx, true, 0.05, 20.0, true,
+                                    )
                                 })
                             },
                         )
@@ -1879,7 +1881,9 @@ pub fn audit_3mf_preflight(
                             },
                             || {
                                 (!pol.enforce_top_surface_pattern_tree).then(|| {
-                                    audit_top_surface_pattern_carriers(&ctx, true, 0.05, 20.0)
+                                    audit_top_surface_pattern_carriers_with_opts(
+                                        &ctx, true, 0.05, 20.0, true,
+                                    )
                                 })
                             },
                         )

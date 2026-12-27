@@ -1835,7 +1835,11 @@ fn run_audit_single(
             return err_for_lang("RECEIPT_WRITE_ERROR", &e, 1, lang, json_mode);
         }
         if !full.passed {
-            rep.failures.extend(full.failures.iter().cloned());
+            for f in &full.failures {
+                if !rep.failures.contains(f) {
+                    rep.failures.push(f.clone());
+                }
+            }
             rep.verdict = "FAIL".into();
             rep.exit_code = 1;
         }
@@ -1860,7 +1864,11 @@ fn run_audit_single(
             }
         };
         if !rt.passed {
-            rep.failures.extend(rt.failures.iter().cloned());
+            for f in &rt.failures {
+                if !rep.failures.contains(f) {
+                    rep.failures.push(f.clone());
+                }
+            }
             rep.verdict = "FAIL".into();
             rep.exit_code = 1;
         }

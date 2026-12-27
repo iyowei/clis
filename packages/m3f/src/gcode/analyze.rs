@@ -178,6 +178,18 @@ pub struct PlateGcodeMetrics {
     pub long_travel_retraction_coverage_pct: f64,
     pub travel_speed_p50_mm_s: f64,
     pub top_surface_q_p95_mm3s: f64,
+    #[serde(default)]
+    pub top_surface_shatter_object_id: Option<String>,
+    #[serde(default)]
+    pub top_surface_shatter_layer: usize,
+    #[serde(default)]
+    pub top_surface_shatter_z_mm: f64,
+    #[serde(default)]
+    pub top_surface_shatter_segs: usize,
+    #[serde(default)]
+    pub top_surface_shatter_reversals: usize,
+    #[serde(default)]
+    pub top_surface_shatter_reversal_pct: f64,
     pub bottom_surface_q_p95_mm3s: f64,
     pub internal_solid_q_p95_mm3s: f64,
     pub concave_hole_count: usize,
@@ -1447,6 +1459,26 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         }
     }
 
+    if pol.enforce_surface_finish_quality
+        && raw.top_surface_shatter_segs >= 20
+        && raw.top_surface_shatter_reversals >= 12
+        && raw.top_surface_shatter_reversal_pct >= 20.0
+    {
+        let oid_disp = raw
+            .top_surface_shatter_object_id
+            .as_deref()
+            .unwrap_or("plate");
+        failures.push(format!(
+            "盘 {plate_id}: SRF-GC-01 对象 {oid_disp} 第 {} 层 (Z={:.2}mm) 顶面检出 {} 次短距急折返锯齿 ({}/{} 段, {:.1}%) — 疑似窄环槽使用 monotonic 45° 斜线切碎, 请在对象级改用 top_surface_pattern='concentric' (+ top_one_wall_type='not apply')",
+            raw.top_surface_shatter_layer,
+            raw.top_surface_shatter_z_mm,
+            raw.top_surface_shatter_reversals,
+            raw.top_surface_shatter_reversals,
+            raw.top_surface_shatter_segs,
+            raw.top_surface_shatter_reversal_pct
+        ));
+    }
+
     let mvs_ref_srf = inp
         .effective_volumetric_limit_mm3s
         .or(inp.declared_volumetric_limit_mm3s)
@@ -1628,6 +1660,12 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
                 raw.fan_speed_changes, pol.max_fan_changes_per_layer
             ));
         }
+    }
+    if pol.enforce_overhang_cooling_coupling && raw.max_fan_changes_single_layer > 80 {
+        failures.push(format!(
+            "盘 {plate_id}: OHC-GC-01 冷却风扇单层突发狂抖 {} 次 > 上限 80 次/层 (局部过密悬垂触发高频 PWM 振荡, 建议检查悬垂风扇阈值或合并过碎冷却过渡)",
+            raw.max_fan_changes_single_layer
+        ));
     }
 
     // Stage-2 ILA-02
@@ -2016,6 +2054,12 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         long_travel_retraction_coverage_pct: round_n(raw.long_travel_retraction_coverage_pct, 4),
         travel_speed_p50_mm_s: round_n(raw.travel_speed_p50_mm_s, 3),
         top_surface_q_p95_mm3s: round_n(raw.top_surface_q_p95, 4),
+        top_surface_shatter_object_id: raw.top_surface_shatter_object_id,
+        top_surface_shatter_layer: raw.top_surface_shatter_layer,
+        top_surface_shatter_z_mm: round_n(raw.top_surface_shatter_z_mm, 3),
+        top_surface_shatter_segs: raw.top_surface_shatter_segs,
+        top_surface_shatter_reversals: raw.top_surface_shatter_reversals,
+        top_surface_shatter_reversal_pct: round_n(raw.top_surface_shatter_reversal_pct, 2),
         bottom_surface_q_p95_mm3s: round_n(raw.bottom_surface_q_p95, 4),
         internal_solid_q_p95_mm3s: round_n(raw.internal_solid_q_p95, 4),
         concave_hole_count,
@@ -2181,6 +2225,90 @@ mod tests {
                 .any(|f| f.contains("NOZ-") || f.contains("STR-08")),
             "clean control must not trigger NOZ/STR-08: {:?}",
             rep_ok.failures
+        );
+    }
+
+    #[test]
+    fn srf_gc_01_catches_monotonic_zigzag_shatter_and_allows_smooth_concentric_arcs() {
+        let pol = BambuAuditPolicy {
+            enforce_surface_finish_quality: true,
+            ..BambuAuditPolicy::default()
+        };
+        let inp = AnalyzeGcodeInput::with_policy(5, &pol);
+
+        // 1. Shattered monotonic top surface (28 short 0.35mm back-and-forth reversals) -> FAIL SRF-GC-01
+        let mut g_bad = String::from(
+            "M83\n; CHANGE_LAYER\n; Z_HEIGHT: 0.20\n; LAYER_HEIGHT: 0.20\n; OBJECT_ID: 125\n; FEATURE: Outer wall\nG1 X0 Y0 F1800\nG1 X10 Y0 E0.4 F1800\n",
+        );
+        g_bad.push_str(
+            "; CHANGE_LAYER\n; Z_HEIGHT: 12.50\n; LAYER_HEIGHT: 0.12\n; OBJECT_ID: 125\n; FEATURE: Top surface\n; LINE_WIDTH: 0.42\nG1 X10.000 Y10.000 F2000\n",
+        );
+        for k in 0..14 {
+            let y0 = 10.0 + (k as f64) * 0.42;
+            g_bad.push_str(&format!(
+                "G1 X10.350 Y{y0:.3} E0.012\nG1 X10.000 Y{:.3} E0.012\n",
+                y0 + 0.21
+            ));
+        }
+        let rep_bad = analyze_gcode_text(&g_bad, &inp);
+        assert!(
+            rep_bad.top_surface_shatter_reversals >= 12,
+            "expected >=12 reversals, got {}",
+            rep_bad.top_surface_shatter_reversals
+        );
+        assert!(
+            rep_bad.failures.iter().any(|f| f.contains("SRF-GC-01")),
+            "expected SRF-GC-01 failure, got {:?}",
+            rep_bad.failures
+        );
+
+        // 2. Smooth concentric top-surface loop (36 CCW chord segments) -> 0 reversals, PASS
+        let mut g_ok = String::from(
+            "M83\n; CHANGE_LAYER\n; Z_HEIGHT: 0.20\n; LAYER_HEIGHT: 0.20\n; OBJECT_ID: 125\n; FEATURE: Outer wall\nG1 X0 Y0 F1800\nG1 X10 Y0 E0.4 F1800\n",
+        );
+        g_ok.push_str(
+            "; CHANGE_LAYER\n; Z_HEIGHT: 12.50\n; LAYER_HEIGHT: 0.12\n; OBJECT_ID: 125\n; FEATURE: Top surface\n; LINE_WIDTH: 0.45\nG1 X17.000 Y10.000 F2000\n",
+        );
+        for k in 1..=36 {
+            let a = (k as f64) * std::f64::consts::TAU / 36.0;
+            g_ok.push_str(&format!(
+                "G1 X{:.3} Y{:.3} E0.025\n",
+                10.0 + 7.0 * a.cos(),
+                10.0 + 7.0 * a.sin()
+            ));
+        }
+        let rep_ok = analyze_gcode_text(&g_ok, &inp);
+        assert_eq!(rep_ok.top_surface_shatter_reversals, 0);
+        assert!(
+            !rep_ok.failures.iter().any(|f| f.contains("SRF-GC-01")),
+            "smooth concentric circle must not trigger SRF-GC-01: {:?}",
+            rep_ok.failures
+        );
+    }
+
+    #[test]
+    fn ohc_gc_01_catches_single_layer_fan_thrash_burst() {
+        let pol = BambuAuditPolicy {
+            enforce_overhang_cooling_coupling: true,
+            ..BambuAuditPolicy::default()
+        };
+        let inp = AnalyzeGcodeInput::with_policy(5, &pol);
+
+        let mut g = String::from(
+            "M83\n; CHANGE_LAYER\n; Z_HEIGHT: 0.20\n; LAYER_HEIGHT: 0.20\n; FEATURE: Outer wall\nG1 X0 Y0 F1800\nG1 X10 Y0 E0.5 F1800\n",
+        );
+        g.push_str("; CHANGE_LAYER\n; Z_HEIGHT: 10.00\n; LAYER_HEIGHT: 0.20\n");
+        for i in 0..90 {
+            let pwm = if i % 2 == 0 { "229.5" } else { "38.25" };
+            g.push_str(&format!("M106 S{pwm}\n"));
+        }
+        g.push_str("G1 X10 Y10 E0.5 F1800\n");
+        let rep = analyze_gcode_text(&g, &inp);
+        assert!(rep.max_fan_changes_single_layer > 80);
+        assert!(
+            rep.failures.iter().any(|f| f.contains("OHC-GC-01")),
+            "expected OHC-GC-01 failure, got {:?}",
+            rep.failures
         );
     }
 }
