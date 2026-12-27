@@ -27,8 +27,9 @@ use crate::compositor::{
     render_overlay_frame, selection_handles,
 };
 use crate::config::{
-    CaptureHistoryEntry, RuntimeSessionConfig, WindowBackgroundMode, execute_external_action,
-    load_capture_history, load_config, main_config_mtime, record_capture_history, save_config,
+    CaptureHistoryEntry, CaptureMode, RuntimeSessionConfig, WindowBackgroundMode,
+    execute_external_action, load_capture_history, load_config, main_config_mtime,
+    record_capture_history, save_config,
 };
 use crate::coords::{
     CanvasLocalPt, LogicalRect, MonitorMeta, PhysicalPx, PhysicalRect, WindowInfo, hit_test_window,
@@ -369,8 +370,26 @@ struct MarkerOcrPending {
 
 type MarkerOcrRx = mpsc::Receiver<((usize, PhysicalRect), u64, Vec<TextLineBox>)>;
 
+/// 解析本次运行是否启用真实透明实时透视叠加层 (目前仅 macOS Metal 原生通道支持透明 `CAMetalLayer` + 锁帧切换).
+#[must_use]
+pub(super) const fn effective_live_preview(mode: CaptureMode) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(mode, CaptureMode::Live)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = mode;
+        false
+    }
+}
+
 struct OverlayApp {
     warm_mode: bool,
+    is_live_preview: bool,
+    frame_locked_from_live: bool,
+    locked_isolated_window: Option<(u32, u32, u32, Vec<u8>)>,
+    last_live_windows_poll: Instant,
     lock: Option<SingleInstanceLock>,
     locale: Locale,
     source: InteractiveSessionSource,
@@ -559,28 +578,67 @@ pub fn run_interactive_capture(
     };
 
     let launch_started_at = Instant::now();
-    let capture_started_at = Instant::now();
-    let capture = pal::capture_all_displays_and_windows_with_preload(move || {
-        TextEngine::preload_for_locale(locale);
-    })
-    .map_err(|e| {
-        let code = match e.kind {
-            CaptureErrorKind::PermissionDenied => "PERMISSION_DENIED",
-            CaptureErrorKind::CaptureFailed => "CAPTURE_FAILED",
-        };
-        let message = if e.kind == CaptureErrorKind::PermissionDenied && locale.is_zh() {
-            "缺少 macOS「屏幕录制」权限; 请前往 系统设置 -> 隐私与安全性 -> 屏幕录制 为 snap 或触发宿主授权后重试".to_string()
-        } else if e.kind == CaptureErrorKind::PermissionDenied {
-            "macOS Screen Recording permission required; grant access in System Settings -> Privacy & Security -> Screen Recording".to_string()
-        } else {
-            e.message
-        };
-        OverlayError { code, message }
-    })?;
-    let capture_ms = u64::try_from(capture_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let want_live = effective_live_preview(session.capture_mode);
+    let (monitors, windows, primary_height_logical, capture_ms) = if want_live {
+        #[cfg(target_os = "macos")]
+        {
+            let metas = pal::macos::query_macos_active_display_metas();
+            if metas.is_empty() {
+                return Err(OverlayError {
+                    code: "CAPTURE_FAILED",
+                    message: "no active macOS displays detected".to_string(),
+                });
+            }
+            let primary_h = metas
+                .iter()
+                .find(|m| m.is_primary)
+                .map_or_else(|| metas[0].height_logical, |m| m.height_logical)
+                .max(1.0);
+            let windows = pal::collect_window_rects_only(&metas);
+            TextEngine::preload_for_locale(locale);
+            let monitors = metas
+                .into_iter()
+                .map(|meta| MonitorSnapshot {
+                    meta,
+                    rgba: Vec::new(),
+                })
+                .collect();
+            (monitors, windows, primary_h, 0_u64)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            unreachable!("effective_live_preview is macOS-only")
+        }
+    } else {
+        let capture_started_at = Instant::now();
+        let capture = pal::capture_all_displays_and_windows_with_preload(move || {
+            TextEngine::preload_for_locale(locale);
+        })
+        .map_err(|e| {
+            let code = match e.kind {
+                CaptureErrorKind::PermissionDenied => "PERMISSION_DENIED",
+                CaptureErrorKind::CaptureFailed => "CAPTURE_FAILED",
+            };
+            let message = if e.kind == CaptureErrorKind::PermissionDenied && locale.is_zh() {
+                "缺少 macOS「屏幕录制」权限; 请前往 系统设置 -> 隐私与安全性 -> 屏幕录制 为 snap 或触发宿主授权后重试".to_string()
+            } else if e.kind == CaptureErrorKind::PermissionDenied {
+                "macOS Screen Recording permission required; grant access in System Settings -> Privacy & Security -> Screen Recording".to_string()
+            } else {
+                e.message
+            };
+            OverlayError { code, message }
+        })?;
+        let ms = u64::try_from(capture_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        (
+            capture.monitors,
+            capture.windows,
+            capture.primary_height_logical,
+            ms,
+        )
+    };
 
     crate::telemetry::track(crate::telemetry::TelemetryEvent::SessionOpened {
-        launch_mode: "cold",
+        launch_mode: if want_live { "cold_live" } else { "cold" },
         wake_ms: u64::try_from(launch_started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
         ipc_ms: None,
         capture_ms: Some(capture_ms),
@@ -589,7 +647,7 @@ pub fn run_interactive_capture(
         queue_wait_ms: None,
         surface_ms: None,
         redraw_ms: None,
-        monitor_count: u64::try_from(capture.monitors.len()).unwrap_or(0),
+        monitor_count: u64::try_from(monitors.len()).unwrap_or(0),
         footprint_kb: crate::perf::current_phys_footprint_kb(),
     });
 
@@ -601,10 +659,11 @@ pub fn run_interactive_capture(
         source,
         session,
         output_path,
-        capture.monitors,
-        capture.windows,
-        capture.primary_height_logical,
+        monitors,
+        windows,
+        primary_height_logical,
     );
+    app.is_live_preview = want_live;
 
     #[cfg(target_os = "macos")]
     {

@@ -28,9 +28,11 @@ use crate::render::emoji::render_emoji_sticker;
 #[cfg(target_os = "macos")]
 use crate::render::metal::{MmapU8Buffer, MmapU32Buffer};
 use crate::render::parallel::{
-    HighlightBox, apply_spotlight_highlights_argb_parallel,
-    apply_spotlight_highlights_rgba_parallel, blit_dimmed_with_reveal_parallel,
-    blit_dimmed_with_reveal_subrect, dim_pixel_argb, pack_rgb, rgba_to_argb_into_parallel,
+    HighlightBox, LIVE_DIM_PIXEL, apply_spotlight_highlights_argb_parallel,
+    apply_spotlight_highlights_rgba_parallel, blend_pixel_premul_alpha,
+    blit_dimmed_with_reveal_parallel, blit_dimmed_with_reveal_subrect,
+    blit_live_mask_with_reveal_parallel, blit_live_mask_with_reveal_subrect, dim_pixel_argb,
+    div255, pack_rgb, rgba_to_argb_into_parallel,
 };
 use crate::render::sketch::{
     draw_callout_sticker, draw_marker_stroke, draw_sketch_arrow, draw_sketch_shape,

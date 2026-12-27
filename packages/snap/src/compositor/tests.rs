@@ -570,6 +570,7 @@ fn render_visual_audit_samples_when_requested() {
 
     let hover_state = OverlayRenderState {
         locale: Locale::ZhCn,
+        is_live_preview: false,
         is_hovering: true,
         show_crosshair: true,
         show_magnifier: true,
@@ -712,6 +713,7 @@ fn render_visual_audit_samples_when_requested() {
     ];
     let arrow_state = OverlayRenderState {
         locale: Locale::ZhCn,
+        is_live_preview: false,
         is_hovering: false,
         show_crosshair: false,
         show_magnifier: false,
@@ -826,6 +828,7 @@ fn render_visual_audit_samples_when_requested() {
     }];
     let mosaic_state = OverlayRenderState {
         locale: Locale::ZhCn,
+        is_live_preview: false,
         is_hovering: false,
         show_crosshair: false,
         show_magnifier: false,
@@ -959,6 +962,7 @@ fn render_visual_audit_samples_when_requested() {
     }];
     let hl_state = OverlayRenderState {
         locale: Locale::ZhCn,
+        is_live_preview: false,
         is_hovering: false,
         show_crosshair: false,
         show_magnifier: false,
@@ -1077,6 +1081,7 @@ fn render_visual_audit_samples_when_requested() {
     }];
     let loupe_state = OverlayRenderState {
         locale: Locale::ZhCn,
+        is_live_preview: false,
         is_hovering: false,
         show_crosshair: false,
         show_magnifier: false,
@@ -1184,6 +1189,7 @@ fn render_visual_audit_samples_when_requested() {
     );
     let cloud_state = OverlayRenderState {
         locale: Locale::ZhCn,
+        is_live_preview: false,
         is_hovering: false,
         show_crosshair: false,
         show_magnifier: false,
@@ -1282,6 +1288,7 @@ fn render_visual_audit_samples_when_requested() {
 
     let max_win_state = OverlayRenderState {
         locale: Locale::ZhCn,
+        is_live_preview: false,
         is_hovering: true,
         show_crosshair: false,
         show_magnifier: false,
@@ -1568,6 +1575,7 @@ fn emoji_picker_layout_exposes_search_categories_and_scroll_grid() {
     // 打开 Emoji 选择器时, 悬停表情格或主工具栏按钮的 Tooltip 均不得覆盖弹窗本体
     let base_state = OverlayRenderState {
         locale: Locale::ZhCn,
+        is_live_preview: false,
         is_hovering: false,
         show_crosshair: false,
         show_magnifier: false,
@@ -1918,6 +1926,7 @@ fn editing_text_item_id_hides_stale_history_text_when_backspaced() {
     };
     let mut base_state = OverlayRenderState {
         locale: Locale::ZhCn,
+        is_live_preview: false,
         is_hovering: false,
         show_crosshair: false,
         show_magnifier: false,
@@ -2124,6 +2133,7 @@ fn incremental_overlay_render_matches_full_frame_bit_exact_across_hover_drag_and
     ) -> OverlayRenderState<'a> {
         OverlayRenderState {
             locale: Locale::En,
+            is_live_preview: false,
             is_hovering,
             show_crosshair: is_hovering,
             show_magnifier: is_hovering,
@@ -2513,4 +2523,157 @@ fn emoji_picker_with_anchor_rect_opens_near_element_without_switching_tool() {
         dist_to_anchor < dist_to_main,
         "popover {pop:?} should anchor near variant pill {variant_pill:?}, not bottom toolbar {main:?}"
     );
+}
+
+#[test]
+fn live_preview_renders_transparent_hole_dim_mask_and_skips_magnifier() {
+    let (w, h) = (640_u32, 420_u32);
+    let cache = MonitorCanvasCache::empty_live(w, h);
+    let win = PhysicalRect {
+        x: 160,
+        y: 90,
+        w: 280,
+        h: 220,
+    };
+    let mut buf = vec![0_u32; (w * h) as usize];
+    let mut scratch = OverlayScratch::default();
+    let toolbar = ToolbarLayout::default();
+    let empty_shape = SelectionShape::Rect;
+    let state = OverlayRenderState {
+        locale: Locale::En,
+        is_live_preview: true,
+        is_hovering: true,
+        show_crosshair: false,
+        show_magnifier: true,
+        magnifier_focus: Some(PhysicalPx { x: 260, y: 180 }),
+        magnifier_zoom_idx: 1,
+        show_tooltip: false,
+        show_hover_settings_hint: false,
+        show_shortcut_hud: false,
+        snap_detect_mode: SnapDetectMode::Window,
+        ax_trusted: false,
+        captured_cursor_px: None,
+        history_indicator: None,
+        snapped_window: Some(win),
+        snapped_app_name: Some("Player"),
+        selection: None,
+        selection_shape: &empty_shape,
+        shape_text_editing: false,
+        cursor_px: Some(PhysicalPx { x: 260, y: 180 }),
+        scale: 1.0,
+        display_corner_radius_pt: 0.0,
+        safe_area_top_pt: 0.0,
+        items: &[],
+        selected_ids: &[],
+        marquee_local: None,
+        preview: &[],
+        active_tool: None,
+        can_undo: false,
+        can_redo: false,
+        arrow_style: ArrowStyle::Single,
+        arrow_color_idx: 0,
+        arrow_width_idx: Some(1),
+        arrow_stroke_pt: ARROW_WIDTHS[1],
+        shape_kind_box: AnnotateShapeKind::Rect,
+        shape_color_idx: 0,
+        shape_width_idx: Some(1),
+        shape_stroke_pt: ARROW_WIDTHS[1],
+        text_color_idx: 0,
+        text_size_idx: Some(1),
+        text_font_pt: TEXT_FONT_SIZES[1],
+        text_style: TextStyle::Badge,
+        active_text_edit: None,
+        active_text_preedit: None,
+        editing_text_item_id: None,
+        sticker_kind: StickerKind::Exclamation,
+        sticker_color_idx: 0,
+        sticker_pointer_mode: true,
+        emoji_selected: "🔥",
+        emoji_size_idx: Some(1),
+        emoji_size_pt: EMOJI_SIZES[1],
+        emoji_search_query: "",
+        emoji_search_preedit: "",
+        emoji_search_focused: false,
+        emoji_picker_open: false,
+        mosaic_mode: MosaicMode::Rect,
+        mosaic_block_idx: Some(1),
+        mosaic_block_pt: MOSAIC_BLOCK_SIZES[1],
+        mosaic_brush_radius_pt: 16.0,
+        highlight_rounded: true,
+        highlight_corner_radius_pt: 8.0,
+        highlight_outline: false,
+        highlight_outline_color_idx: 0,
+        highlight_outline_width_idx: Some(1),
+        highlight_outline_width_pt: HIGHLIGHT_OUTLINE_WIDTHS[1],
+        highlight_dim_alpha: HIGHLIGHT_DIM_PRESETS[1],
+        loupe_drag_mode: LoupeDragMode::Lens,
+        loupe_zoom_idx: Some(1),
+        loupe_zoom: LOUPE_ZOOMS[1],
+        loupe_radius_pt: 48.0,
+        loupe_border_idx: Some(1),
+        loupe_border_pt: LOUPE_BORDER_WIDTHS[1],
+        shape_filled: false,
+        marker_style: MarkerStyle::Highlight,
+        marker_color_idx: 0,
+        marker_width_idx: Some(1),
+        marker_width_pt: MARKER_WIDTHS[1],
+        marker_text_snap: true,
+        marker_hover_line: None,
+        counter_next_number: 1,
+        counter_color_idx: 0,
+        counter_size_idx: Some(1),
+        backdrop_style: BackdropStyle::None,
+        backdrop_padding_pt: 36.0,
+        backdrop_corner_radius_pt: 14.0,
+        aspect_preset: AspectRatioPreset::Freeform,
+        aspect_menu_open: false,
+        aspect_editing_w: false,
+        aspect_editing_h: false,
+        aspect_width_input: "",
+        aspect_height_input: "",
+        external_names: &[],
+        hovered_toolbar: None,
+        toolbar: &toolbar,
+    };
+
+    render_overlay_frame(&mut buf, &cache, &state, &mut scratch);
+
+    // Outside snapped window -> 45% premultiplied dark mask
+    assert_eq!(
+        buf[(20 * w + 20) as usize],
+        crate::render::parallel::LIVE_DIM_PIXEL
+    );
+    // Inside snapped window (where magnifier would sit in frozen mode) -> live transparent hole
+    assert_eq!(
+        buf[(200 * w + 300) as usize],
+        crate::render::parallel::LIVE_HOLE_PIXEL
+    );
+    // Corner outside rounded snap radius -> restored to LIVE_DIM_PIXEL
+    assert_eq!(
+        buf[(win.y as usize) * (w as usize) + (win.x as usize)],
+        crate::render::parallel::LIVE_DIM_PIXEL
+    );
+    // Every pixel must satisfy premultiplied alpha invariant (r,g,b <= a)
+    for &px in &buf {
+        let a = (px >> 24) & 0xff;
+        assert!(((px >> 16) & 0xff) <= a);
+        assert!(((px >> 8) & 0xff) <= a);
+        assert!((px & 0xff) <= a);
+    }
+
+    // Second frame moving window slightly uses incremental live path and produces identical result to fresh render
+    let win2 = PhysicalRect {
+        x: 200,
+        y: 110,
+        w: 280,
+        h: 220,
+    };
+    let mut state2 = state;
+    state2.snapped_window = Some(win2);
+    render_overlay_frame(&mut buf, &cache, &state2, &mut scratch);
+
+    let mut fresh_buf = vec![0_u32; (w * h) as usize];
+    let mut fresh_scratch = OverlayScratch::default();
+    render_overlay_frame(&mut fresh_buf, &cache, &state2, &mut fresh_scratch);
+    assert_eq!(buf, fresh_buf);
 }

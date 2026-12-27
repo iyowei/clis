@@ -2,7 +2,7 @@
 
 > 文档类型: 产品级文档入口 (两级分层规则见[文档分层协议](../../../docs/designs/docs-layering.md) 与 [ADR 0042](../../../docs/adrs/0042-rust-workspace-and-native-cli-ecosystem.md))
 
-`snap` 是基于 Rust 编写的开源跨平台 (macOS / Windows / Linux) 轻量截图与标注 CLI 工具: 通过**全局快捷键或命令行按需启动** (支持可选热待机模式), 内置冻结全屏遮罩、像素十字准星、窗口自动吸附高亮以及可扩展的双层浮动工具栏插件 (箭头、马赛克、外部 OCR/图床等自定义动作)。
+`snap` 是基于 Rust 编写的开源跨平台 (macOS / Windows / Linux) 轻量截图与标注 CLI 工具: 通过**全局快捷键或命令行按需启动** (支持可选热待机模式), 默认以**实时透视叠加层** (macOS 透明窗口, 点击 / 框选 / 首次 `Enter` 按需锁帧冻结, 保留 `--freeze` 启动即冻结模式) 配合像素十字准星、窗口自动吸附高亮以及可扩展的双层浮动工具栏插件 (箭头、马赛克、外部 OCR/图床等自定义动作)。
 
 ## 技术栈与前置要求 (Prerequisites)
 
@@ -41,6 +41,7 @@
 | [0051](adrs/0051-snap-rust-core-native-shell-and-c-abi-boundary.md)         | Rust 跨端确定性核心、平台原生硬件/视觉薄壳与 `#[repr(C)]` 热边界分层架构           | 已接受 | 2026-12-18 |
 | [0053](adrs/0053-snap-mmap-pixel-buffers-and-incremental-120hz-pipeline.md) | 匿名 `mmap` 像素缓冲、有序 GPU/WindowServer 卸载与 120Hz 增量合成管线              | 已接受 | 2026-12-18 |
 | [0054](adrs/0054-snap-defense-in-depth-ipc-ffi-and-process-lifecycle.md)    | 纵深安全、IPC/FS 隔离、有界 I/O 与长活子进程防僵尸契约                             | 已接受 | 2026-12-18 |
+| [0058](adrs/0058-snap-live-transparent-overlay-and-freeze-on-lock.md)       | 默认切换为实时透视叠加层并按需锁帧冻结 (保留 `--freeze` 与悬停 `F` 键冻帧)         | 已接受 | 2026-12-27 |
 
 ## 关联入口
 

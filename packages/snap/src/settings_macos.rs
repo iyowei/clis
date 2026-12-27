@@ -13,7 +13,7 @@ use crate::config::{
     ALL_BUILTIN_PLUGINS, BUILTIN_ARROW, BUILTIN_ASPECT, BUILTIN_BACKDROP, BUILTIN_COUNTER,
     BUILTIN_CROSSHAIR, BUILTIN_EMOJI, BUILTIN_HIGHLIGHT, BUILTIN_LOUPE, BUILTIN_MARKER,
     BUILTIN_MOSAIC, BUILTIN_OCR, BUILTIN_OPTIMIZE, BUILTIN_PIN, BUILTIN_PIXEL_SNAP, BUILTIN_SCROLL,
-    BUILTIN_SHAPE, BUILTIN_STICKER, BUILTIN_TEXT, ExternalPluginManifest, SnapConfig,
+    BUILTIN_SHAPE, BUILTIN_STICKER, BUILTIN_TEXT, CaptureMode, ExternalPluginManifest, SnapConfig,
     WindowBackgroundMode, is_builtin_preset_name, load_config, main_config_mtime, save_config,
     scan_external_plugins,
 };
@@ -98,6 +98,10 @@ struct SettingsCopy {
     history_open_btn: &'static str,
 
     sec_interaction: &'static str,
+    capture_mode_label: &'static str,
+    capture_mode_desc: &'static str,
+    capture_mode_live: &'static str,
+    capture_mode_freeze: &'static str,
     hint_label: &'static str,
     hint_desc: &'static str,
     shortcuts_title: &'static str,
@@ -187,6 +191,7 @@ struct GeneralState {
     #[serde(rename = "add1pxBorder")]
     add_1px_border: bool,
     window_background: &'static str,
+    capture_mode: &'static str,
     save_capture_history: bool,
     show_hover_settings_hint: bool,
     warm_standby: bool,
@@ -419,10 +424,14 @@ impl SettingsCopy {
                 history_open_btn: "打开 (⌘H)",
 
                 sec_interaction: "交互与快捷键",
+                capture_mode_label: "默认捕获模式",
+                capture_mode_desc: "实时透视不遮挡播放中的视频，点击或框选瞬间锁帧；冻结模式启动即静止以保留右键菜单",
+                capture_mode_live: "实时透视",
+                capture_mode_freeze: "启动即冻结",
                 hint_label: ui.settings_hint_label,
                 hint_desc: "极简预设默认隐藏，可随时按 ⌘, 打开设置",
                 shortcuts_title: "辅助快捷键",
-                shortcuts_desc: "Tab 窗口/元素 · WASD 1px 微调 · ⌘A 全屏 · R 重选 · ? 面板",
+                shortcuts_desc: "Enter 锁帧进编辑 · F 原地冻帧 · Tab 窗口/元素 · WASD 1px 微调 · ⌘A 全屏 · R 重选 · ? 面板",
 
                 sec_architecture: "运行方式",
                 warm_standby_label: "热待机快速唤醒",
@@ -530,10 +539,14 @@ impl SettingsCopy {
                 history_open_btn: "開啟 (⌘H)",
 
                 sec_interaction: "互動與快捷鍵",
+                capture_mode_label: "預設擷取模式",
+                capture_mode_desc: "即時透視不遮擋播放中的影片，點擊或框選瞬間鎖影格；凍結模式啟動即靜止以保留右鍵選單",
+                capture_mode_live: "即時透視",
+                capture_mode_freeze: "啟動即凍結",
                 hint_label: ui.settings_hint_label,
                 hint_desc: "極簡預設預設隱藏，可隨時按 ⌘, 開啟設定",
                 shortcuts_title: "輔助快捷鍵",
-                shortcuts_desc: "Tab 視窗/元素 · WASD 1px 微調 · ⌘A 全螢幕 · R 重選",
+                shortcuts_desc: "Enter 鎖影格進編輯 · F 原地凍影格 · Tab 視窗/元素 · WASD 1px 微調 · ⌘A 全螢幕 · R 重選",
 
                 sec_architecture: "執行方式",
                 warm_standby_label: "熱待命快速喚醒",
@@ -647,10 +660,14 @@ impl SettingsCopy {
                 history_open_btn: "Open (⌘H)",
 
                 sec_interaction: "Interaction & Shortcuts",
+                capture_mode_label: "Default Capture Mode",
+                capture_mode_desc: "Live lets playing videos keep running until you click or drag to lock; Freeze snapshots immediately to preserve context menus",
+                capture_mode_live: "Live",
+                capture_mode_freeze: "Freeze",
                 hint_label: ui.settings_hint_label,
                 hint_desc: "Hidden in Minimal preset; press ⌘, anytime",
                 shortcuts_title: "Capture Shortcuts",
-                shortcuts_desc: "Tab element · WASD 1px · Cmd+A full · R history · ? HUD",
+                shortcuts_desc: "Enter lock frame · F freeze · Tab element · WASD 1px · Cmd+A full · R history · ? HUD",
 
                 sec_architecture: "Lifecycle",
                 warm_standby_label: "Warm Standby",
@@ -1136,6 +1153,7 @@ impl SettingsBridgeState {
                 downscale_retina_2x: self.cfg.downscale_retina_2x,
                 add_1px_border: self.cfg.add_1px_border,
                 window_background: window_bg_as_str(self.cfg.window_background),
+                capture_mode: self.cfg.capture_mode.as_str(),
                 save_capture_history: self.cfg.save_capture_history,
                 show_hover_settings_hint: self.cfg.show_hover_settings_hint,
                 warm_standby: self.cfg.warm_standby,
@@ -1171,6 +1189,7 @@ impl SettingsBridgeState {
             "set_retina_downscale" => Some("set_retina_downscale"),
             "set_border_1px" => Some("set_border_1px"),
             "set_window_background" => Some("set_window_background"),
+            "set_capture_mode" => Some("set_capture_mode"),
             "set_save_history" => Some("set_save_history"),
             "open_history" => Some("open_history"),
             "set_hover_hint" => Some("set_hover_hint"),
@@ -1220,6 +1239,14 @@ impl SettingsBridgeState {
                     && let Some(mode) = parse_window_bg(raw)
                 {
                     self.cfg.window_background = mode;
+                    self.persist();
+                }
+            }
+            "set_capture_mode" => {
+                if let Some(raw) = action.value.as_ref().and_then(serde_json::Value::as_str)
+                    && let Some(mode) = CaptureMode::parse(raw)
+                {
+                    self.cfg.capture_mode = mode;
                     self.persist();
                 }
             }
@@ -1725,6 +1752,16 @@ mod tests {
             state.cfg.window_background,
             WindowBackgroundMode::WithWallpaper
         );
+        state.apply_action(
+            serde_json::from_str(r#"{"type":"set_capture_mode","value":"freeze"}"#).unwrap(),
+            false,
+        );
+        assert_eq!(state.cfg.capture_mode, CaptureMode::Freeze);
+        state.apply_action(
+            serde_json::from_str(r#"{"type":"set_capture_mode","value":"live"}"#).unwrap(),
+            false,
+        );
+        assert_eq!(state.cfg.capture_mode, CaptureMode::Live);
 
         state.apply_action(
             serde_json::from_str(r#"{"type":"set_warm_standby","flag":false}"#).unwrap(),

@@ -5,6 +5,7 @@
 > **决策者**: 沈委
 > **标签**: [产品, 架构, 跨平台, 图形渲染]
 > **影响范围**: [packages/snap]
+> **修订关系**: 「默认启动即冻结全屏」条款已由 [ADR 0058](0058-snap-live-transparent-overlay-and-freeze-on-lock.md) 部分替代 (冻结编辑画布与 `--freeze` 模式仍保留)
 
 ---
 

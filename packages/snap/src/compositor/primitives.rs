@@ -586,7 +586,7 @@ pub(super) fn draw_panel_chrome(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn fill_argb_rect_blend(
+pub(super) fn fill_argb_rect_blend_mode(
     buf: &mut [u32],
     mon_w: u32,
     mon_h: u32,
@@ -595,6 +595,7 @@ pub(super) fn fill_argb_rect_blend(
     x2: i32,
     y2: i32,
     rgba: [u8; 4],
+    live_alpha: bool,
 ) {
     let mw = i32::try_from(mon_w).unwrap_or(0);
     let mh = i32::try_from(mon_h).unwrap_or(0);
@@ -613,6 +614,20 @@ pub(super) fn fill_argb_rect_blend(
             let s = (y as usize) * stride;
             if s + (cx2 as usize) <= buf.len() {
                 buf[s + (cx1 as usize)..s + (cx2 as usize)].fill(px);
+            }
+        }
+        return;
+    }
+    if live_alpha {
+        let sr_pm = div255(u32::from(rgba[0]) * a);
+        let sg_pm = div255(u32::from(rgba[1]) * a);
+        let sb_pm = div255(u32::from(rgba[2]) * a);
+        for y in cy1..cy2 {
+            let s = (y as usize) * stride;
+            let row_end = (s + (cx2 as usize)).min(buf.len());
+            let row_start = (s + (cx1 as usize)).min(row_end);
+            for px in &mut buf[row_start..row_end] {
+                *px = blend_pixel_premul_alpha(*px, a, sr_pm, sg_pm, sb_pm);
             }
         }
         return;
@@ -642,6 +657,7 @@ pub(super) fn draw_dashed_rect_direct(
     mon_h: u32,
     r: PhysicalRect,
     scale: f32,
+    live_alpha: bool,
 ) {
     let rw = i32::try_from(r.w).unwrap_or(0);
     let rh = i32::try_from(r.h).unwrap_or(0);
@@ -658,7 +674,7 @@ pub(super) fn draw_dashed_rect_direct(
     let y2 = r.y + rh;
 
     // 柔和暗影外衬, 确保纯白背景下黑白虚线仍 crisp 分明
-    fill_argb_rect_blend(
+    fill_argb_rect_blend_mode(
         buf,
         mon_w,
         mon_h,
@@ -667,8 +683,9 @@ pub(super) fn draw_dashed_rect_direct(
         x2 + out_t,
         y1,
         [0, 0, 0, 88],
+        live_alpha,
     );
-    fill_argb_rect_blend(
+    fill_argb_rect_blend_mode(
         buf,
         mon_w,
         mon_h,
@@ -677,9 +694,30 @@ pub(super) fn draw_dashed_rect_direct(
         x2 + out_t,
         y2 + out_t,
         [0, 0, 0, 88],
+        live_alpha,
     );
-    fill_argb_rect_blend(buf, mon_w, mon_h, x1 - out_t, y1, x1, y2, [0, 0, 0, 88]);
-    fill_argb_rect_blend(buf, mon_w, mon_h, x2, y1, x2 + out_t, y2, [0, 0, 0, 88]);
+    fill_argb_rect_blend_mode(
+        buf,
+        mon_w,
+        mon_h,
+        x1 - out_t,
+        y1,
+        x1,
+        y2,
+        [0, 0, 0, 88],
+        live_alpha,
+    );
+    fill_argb_rect_blend_mode(
+        buf,
+        mon_w,
+        mon_h,
+        x2,
+        y1,
+        x2 + out_t,
+        y2,
+        [0, 0, 0, 88],
+        live_alpha,
+    );
 
     let period = (4.0 * scale).round().max(3.0) as i32;
     let period2 = period * 2;
@@ -769,6 +807,7 @@ pub(super) fn draw_crosshair_direct(
     mon_w: u32,
     mon_h: u32,
     scale: f32,
+    live_alpha: bool,
 ) {
     let mw = i32::try_from(mon_w).unwrap_or(0);
     let mh = i32::try_from(mon_h).unwrap_or(0);
@@ -778,17 +817,77 @@ pub(super) fn draw_crosshair_direct(
     let sy2 = sy1 + shadow_w;
     let sx1 = cursor.x - shadow_w / 2;
     let sx2 = sx1 + shadow_w;
-    fill_argb_rect_blend(buf, mon_w, mon_h, 0, sy1, mw, sy2, [0, 0, 0, 72]);
-    fill_argb_rect_blend(buf, mon_w, mon_h, sx1, 0, sx2, sy1, [0, 0, 0, 72]);
-    fill_argb_rect_blend(buf, mon_w, mon_h, sx1, sy2, sx2, mh, [0, 0, 0, 72]);
+    fill_argb_rect_blend_mode(
+        buf,
+        mon_w,
+        mon_h,
+        0,
+        sy1,
+        mw,
+        sy2,
+        [0, 0, 0, 72],
+        live_alpha,
+    );
+    fill_argb_rect_blend_mode(
+        buf,
+        mon_w,
+        mon_h,
+        sx1,
+        0,
+        sx2,
+        sy1,
+        [0, 0, 0, 72],
+        live_alpha,
+    );
+    fill_argb_rect_blend_mode(
+        buf,
+        mon_w,
+        mon_h,
+        sx1,
+        sy2,
+        sx2,
+        mh,
+        [0, 0, 0, 72],
+        live_alpha,
+    );
 
     let ly1 = cursor.y - (line_w - 1) / 2;
     let ly2 = ly1 + line_w;
     let lx1 = cursor.x - (line_w - 1) / 2;
     let lx2 = lx1 + line_w;
-    fill_argb_rect_blend(buf, mon_w, mon_h, 0, ly1, mw, ly2, [255, 255, 255, 165]);
-    fill_argb_rect_blend(buf, mon_w, mon_h, lx1, 0, lx2, ly1, [255, 255, 255, 165]);
-    fill_argb_rect_blend(buf, mon_w, mon_h, lx1, ly2, lx2, mh, [255, 255, 255, 165]);
+    fill_argb_rect_blend_mode(
+        buf,
+        mon_w,
+        mon_h,
+        0,
+        ly1,
+        mw,
+        ly2,
+        [255, 255, 255, 165],
+        live_alpha,
+    );
+    fill_argb_rect_blend_mode(
+        buf,
+        mon_w,
+        mon_h,
+        lx1,
+        0,
+        lx2,
+        ly1,
+        [255, 255, 255, 165],
+        live_alpha,
+    );
+    fill_argb_rect_blend_mode(
+        buf,
+        mon_w,
+        mon_h,
+        lx1,
+        ly2,
+        lx2,
+        mh,
+        [255, 255, 255, 165],
+        live_alpha,
+    );
 }
 
 pub(super) fn blend_subrect_premultiplied(
@@ -797,6 +896,7 @@ pub(super) fn blend_subrect_premultiplied(
     mon_h: u32,
     rect: PhysicalRect,
     src_rgba_premul: &[u8],
+    live_alpha: bool,
 ) {
     let mw = i32::try_from(mon_w).unwrap_or(0);
     let mh = i32::try_from(mon_h).unwrap_or(0);
@@ -829,6 +929,16 @@ pub(super) fn blend_subrect_premultiplied(
             }
             if sa == 255 {
                 *dst_px = pack_rgb(s[0], s[1], s[2]);
+                continue;
+            }
+            if live_alpha {
+                *dst_px = blend_pixel_premul_alpha(
+                    *dst_px,
+                    sa,
+                    u32::from(s[0]),
+                    u32::from(s[1]),
+                    u32::from(s[2]),
+                );
                 continue;
             }
             let inv = 255 - sa;

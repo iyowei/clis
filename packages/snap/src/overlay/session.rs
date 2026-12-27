@@ -295,6 +295,7 @@ impl OverlayApp {
             SelectionShape::from_kind_index(entry.shape_kind, &self.custom_shape_text);
         self.set_hovered_toolbar(None);
         self.deactivate_tool();
+        self.locked_isolated_window = None;
         self.history = SceneHistory::new();
         self.selected_ids.clear();
         self.select_drag = None;
@@ -935,6 +936,7 @@ impl OverlayApp {
 
         let state = OverlayRenderState {
             locale: self.locale,
+            is_live_preview: self.is_live_preview,
             is_hovering,
             show_crosshair,
             show_magnifier,

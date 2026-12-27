@@ -3,7 +3,7 @@
 > 文档类型: 产品级设计
 > 适用对象: 本仓维护者与 AI Agent
 > 前置: [snap 产品文档入口](../README.md) / [Rust Workspace 治理与原生 CLI 工程标准](../../../../docs/designs/rust-workspace-governance.md)
-> 关联决策: [ADR 0043](../adrs/0043-snap-frozen-overlay-and-dual-mode.md) / [ADR 0044](../adrs/0044-snap-two-tier-plugin-architecture.md) / [ADR 0045](../adrs/0045-snap-zero-load-presets-and-native-settings.md) / [ADR 0046](../adrs/0046-snap-zero-flicker-raw-pin-handover.md) / [ADR 0047](../adrs/0047-snap-sketch-sticker-annotations-and-loupe-v2.md) / [ADR 0048](../adrs/0048-snap-native-pin-scroll-ocr-and-lossless-formats.md) / [ADR 0049](../adrs/0049-snap-kernel-plugin-isolation-v6-closed-loop.md) / [ADR 0050](../adrs/0050-snap-warm-standby-export-queue-and-native-ui.md) / [ADR 0051](../adrs/0051-snap-rust-core-native-shell-and-c-abi-boundary.md) / [ADR 0053](../adrs/0053-snap-mmap-pixel-buffers-and-incremental-120hz-pipeline.md) / [ADR 0054](../adrs/0054-snap-defense-in-depth-ipc-ffi-and-process-lifecycle.md)
+> 关联决策: [ADR 0043](../adrs/0043-snap-frozen-overlay-and-dual-mode.md) / [ADR 0044](../adrs/0044-snap-two-tier-plugin-architecture.md) / [ADR 0045](../adrs/0045-snap-zero-load-presets-and-native-settings.md) / [ADR 0046](../adrs/0046-snap-zero-flicker-raw-pin-handover.md) / [ADR 0047](../adrs/0047-snap-sketch-sticker-annotations-and-loupe-v2.md) / [ADR 0048](../adrs/0048-snap-native-pin-scroll-ocr-and-lossless-formats.md) / [ADR 0049](../adrs/0049-snap-kernel-plugin-isolation-v6-closed-loop.md) / [ADR 0050](../adrs/0050-snap-warm-standby-export-queue-and-native-ui.md) / [ADR 0051](../adrs/0051-snap-rust-core-native-shell-and-c-abi-boundary.md) / [ADR 0053](../adrs/0053-snap-mmap-pixel-buffers-and-incremental-120hz-pipeline.md) / [ADR 0054](../adrs/0054-snap-defense-in-depth-ipc-ffi-and-process-lifecycle.md) / [ADR 0058](../adrs/0058-snap-live-transparent-overlay-and-freeze-on-lock.md)
 > 实测基准与专项设计: [macOS 唤醒耗时、图像编码器与离线 OCR 实测基准](macos-latency-and-codec-benchmarks.md) / [性能、内存稳态与安全加固设计](performance-and-stability-hardening.md)
 
 ## 1. 产品定位与核心目标
@@ -27,35 +27,31 @@
 
 无头自动化模式 (`--fullscreen` / `--region` / `--window`) 完全跳过 GUI 事件循环, 仅依赖抓屏与图像合成管线, 可在纯命令行或自动化流水线中毫秒级完成。
 
-## 3. 核心交互引擎 (冻结全屏画布法)
+## 3. 核心交互引擎 (默认实时透视 + 按需锁帧冻结)
 
-交互式截图的稳定性与跟手度依赖于**冻结全屏法**, 其端到端状态流如下:
+自 V8 ([ADR 0058](../adrs/0058-snap-live-transparent-overlay-and-freeze-on-lock.md)) 起, macOS 交互式截图默认采用**实时透视叠加层** (`CaptureMode::Live`, 持久化键 `captureMode`), 在点击、完成框选或悬停态首次按 `Enter` 时才原子锁帧切入冻结编辑画布; 保留 `--freeze` 模式 (及设置页切换 / 悬停 `F` 键原地冻帧) 兼顾右键菜单与 Tooltip 等失焦自动隐藏场景。非 macOS 平台运行时暂保持冻结模式 (`effective_live_preview` 返回 `false`)。
 
 ```text
-快捷键触发 snap
+快捷键触发 snap (默认 Live 模式; 传 --freeze 走启动即冻结)
    │
-   ▼  (目标 10~30ms 内完成原子采集)
-1. 采集层抓取全屏快照
-   ├── 每个显示器的冻结像素缓冲 RGBA (PhysicalPx)
-   └── 当前可见窗口 Z-order 矩形栈 Vec<WindowRect>
+   ▼  (macOS warm_live 跳过启动抓屏与 4K 缓存分配, 实测 ~18ms)
+1. 铺开透明实时透视层 (Hovering / DraggingSelection)
+   ├── 仅查询 CoreGraphics 显示器拓扑与可见窗口 Z-order 栈 (悬停期每 350ms 轻量刷新)
+   ├── 外部 45% 透明暗幕 (0x7300_0000), 吸附窗 / 框选内部镂空透传 (0x0100_0000, alpha=1/255 拦截点击)
+   └── 跳过放大镜与毛玻璃模糊 (保持视频原生 120Hz 流畅度, 按 F 可原地冻帧)
    │
-   ▼  (按显示器拉起最高层级无边框全屏窗口)
-2. 铺开冻结全屏画布
-   ├── 背景铺底: 原图冻结帧 (右键菜单/Tooltip 不会因鼠标移动消失)
-   ├── 未选区蒙版: 半透明暗色遮罩 (alpha ≈ 0.45)
-   └── 悬停探测: 按光标坐标查 Z-order 最靠前 WindowRect 自动高亮吸附
+   ▼  (左键单击窗口 / 完成拖拽框选 / 悬停首次按 Enter; 若 --quick 则跳过编辑直接抓帧导出)
+2. 原子锁帧冻结 (freeze_live_frame_now)
+   ├── ScreenCaptureKit 排除自身窗口抓取干净帧 (Transparent 模式并行缓存 locked_isolated_window)
+   ├── 切换 NSWindow / CAMetalLayer 为不透明冻结画布, 恢复放大镜与毛玻璃工具栏
+   └── 选区内显示 1:1 清晰锁定帧 + 八向控制柄 + A/B 层插件 Toolbar + Undo/Redo 栈
    │
-   ▼  (拖拽或单击确认选区)
-3. 选区交互与标注编辑
-   ├── 选区内显示 1:1 清晰冻结原图 + 八向控制柄微调
-   ├── 像素级全屏十字准星 + 光标附近放大镜 (坐标/HEX 拾色预留)
-   ├── 自适应防遮挡浮动 Toolbar (挂载 A 层画布工具与 B 层动作插件)
-   └── Undo/Redo 操作栈 (不可变 AnnotationOp)
-   │
-   ▼  (点击复制 / 保存 / 触发 B 层动作插件 / Esc)
-4. 合成导出与退出
-   └── 原图选区裁剪 + 矢量/马赛克合成 -> 写入剪贴板/文件/动作插件 -> 进程退出
+   ▼  (再次按 Enter 复制 / Shift+Enter 保存 / 触发 B 层动作插件 / Esc)
+3. 合成导出与退出
+   └── 优先复用锁帧时刻的 locked_isolated_window / 冻结帧 (防止标注期间视频帧漂移) -> 导出并退出
 ```
+
+> 启动即冻结模式 (`--freeze` / 设置切换 `captureMode: "freeze"`) 仍沿用 [ADR 0043](../adrs/0043-snap-frozen-overlay-and-dual-mode.md) 的原子全屏预抓与 `SnapFastFreezeLayer` 零拷贝显露路径。
 
 ### 多屏异构 DPI 严格坐标隔离
 
@@ -129,19 +125,19 @@ CaptureBackend      WindowEnumerator     OverlayHost / ClipboardBackend
 
 `snap` 从第一行代码起严格遵守仓内全部跨 CLI 公共契约:
 
-| 命令形态                                                            | 语义                                                                             | 支持 `--json`                                                                                           | 备注                                                                     |
-| ------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `snap [--preset <name>] [--plugins <csv>] [--no-plugins] [--quick]` | 启动交互式冻结框选与标注流程 (支持快捷键绑定预设或 `--quick` 跳过编辑器直出)     | 否 (若误在非交互环境带 `--json` 调用且未给无头模式旗标, 立即报错返回 `NON_INTERACTIVE_UNSUPPORTED`)     | 兼容 `snap capture` 别名; 内置 `minimal` / `mosaic` / `full`             |
-| `snap settings`                                                     | 拉起独立零常驻偏好设置窗口 (单实例前置复用、6 栏导航、视觉预览、权限检测)        | 否                                                                                                      | 交互界面中亦可经 `Cmd+,` 或右下角 `⌘,` 胶囊呼出                          |
-| `snap history`                                                      | 拉起独立零常驻毛玻璃截屏历史坞 (30 条 FIFO, Copy / Pin / 访达定位 / Delete)      | 否                                                                                                      | 仅当开启 `save_capture_history` 时写入磁盘, 交互窗内支持 `⌘H` 快速呼出   |
-| `snap --fullscreen` / `--region x,y,w,h` / `--window <id>`          | 无头静默抓屏并按所选预设/插件输出或复制 (启用 `builtin.optimize` 时执行无损压缩) | 是 (`{ ok: true, mode, width, height, losslessPng, optimizePlugin, pngBytes, outputPath?, clipboard }`) | 零 GUI 窗口弹出, 适合脚本与 AI Agent                                     |
-| `snap preset <list\|show <name>\|set <name> <csv>>`                 | 查看或修改预设及其启用插件列表                                                   | 是                                                                                                      | 单一真源持久化至 `~/.config/snap/config.json`                            |
-| `snap plugin <list\|inspect <id>\|enable\|disable>`                 | 列出、审计并按预设启用/禁用内置与外部插件                                        | 是                                                                                                      | 便于用户按需激活或保持极简启动                                           |
-| `snap perf [show\|clear\|enable\|disable]`                          | 查看、清理或开关本地有界性能数据与瓶颈诊断 (`~/.config/snap/perf/`)              | 是 (`{ ok: true, enabled, totalRecords, summary, memory, breakdownByFormat, insights, recent }`)        | 零网络、零隐私, 硬顶 `<= 2 MiB`; 支持 `--limit`/`--since`/`--event` 过滤 |
-| `snap doctor`                                                       | 诊断屏幕录制权限、Wayland/X11 会话能力、剪贴板可用性与插件健康状态               | 是                                                                                                      | 只读诊断, 返回结构化诊断项                                               |
-| `snap lang [<code>\|system]`                                        | 查看或切换持久化语言偏好 (13 语种 + `system`)                                    | 是 (`{ ok: true, locale, ... }`)                                                                        | 遵循 `--lang` > `SNAP_LANG` > `CLIS_LANG` > `config.json` > 系统首选语言 |
-| `snap daemon` (Phase 4)                                             | 启动可选轻守护监听全局热键                                                       | 视子命令 (`status` 支持)                                                                                | 前台或后台守护可选                                                       |
-| `snap --version` / `-V` / `--help` / `-h`                           | 输出版本与帮助 (80 列内、退出码表、`NO_COLOR=1` 零 ANSI)                         | 是 (`{ ok: true, version }` / `{ ok: true, help }`)                                                     | `--help` ≡ `-h`; 英文模式零 CJK                                          |
+| 命令形态                                                                               | 语义                                                                               | 支持 `--json`                                                                                           | 备注                                                                                                     |
+| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `snap [--live\|--freeze] [--preset <name>] [--plugins <csv>] [--no-plugins] [--quick]` | 启动交互式实时透视框选与标注流程 (`--freeze` 启动即冻结; `--quick` 跳过编辑器直出) | 否 (若误在非交互环境带 `--json` 调用且未给无头模式旗标, 立即报错返回 `NON_INTERACTIVE_UNSUPPORTED`)     | 兼容 `snap capture` 别名; 内置 `minimal` / `mosaic` / `full`; 悬停 `Enter` 锁帧进编辑, 二次 `Enter` 复制 |
+| `snap settings`                                                                        | 拉起独立零常驻偏好设置窗口 (单实例前置复用、6 栏导航、视觉预览、权限检测)          | 否                                                                                                      | 交互界面中亦可经 `Cmd+,` 或右下角 `⌘,` 胶囊呼出                                                          |
+| `snap history`                                                                         | 拉起独立零常驻毛玻璃截屏历史坞 (30 条 FIFO, Copy / Pin / 访达定位 / Delete)        | 否                                                                                                      | 仅当开启 `save_capture_history` 时写入磁盘, 交互窗内支持 `⌘H` 快速呼出                                   |
+| `snap --fullscreen` / `--region x,y,w,h` / `--window <id>`                             | 无头静默抓屏并按所选预设/插件输出或复制 (启用 `builtin.optimize` 时执行无损压缩)   | 是 (`{ ok: true, mode, width, height, losslessPng, optimizePlugin, pngBytes, outputPath?, clipboard }`) | 零 GUI 窗口弹出, 适合脚本与 AI Agent                                                                     |
+| `snap preset <list\|show <name>\|set <name> <csv>>`                                    | 查看或修改预设及其启用插件列表                                                     | 是                                                                                                      | 单一真源持久化至 `~/.config/snap/config.json`                                                            |
+| `snap plugin <list\|inspect <id>\|enable\|disable>`                                    | 列出、审计并按预设启用/禁用内置与外部插件                                          | 是                                                                                                      | 便于用户按需激活或保持极简启动                                                                           |
+| `snap perf [show\|clear\|enable\|disable]`                                             | 查看、清理或开关本地有界性能数据与瓶颈诊断 (`~/.config/snap/perf/`)                | 是 (`{ ok: true, enabled, totalRecords, summary, memory, breakdownByFormat, insights, recent }`)        | 零网络、零隐私, 硬顶 `<= 2 MiB`; 支持 `--limit`/`--since`/`--event` 过滤                                 |
+| `snap doctor`                                                                          | 诊断屏幕录制权限、Wayland/X11 会话能力、剪贴板可用性与插件健康状态                 | 是                                                                                                      | 只读诊断, 返回结构化诊断项                                                                               |
+| `snap lang [<code>\|system]`                                                           | 查看或切换持久化语言偏好 (13 语种 + `system`)                                      | 是 (`{ ok: true, locale, ... }`)                                                                        | 遵循 `--lang` > `SNAP_LANG` > `CLIS_LANG` > `config.json` > 系统首选语言                                 |
+| `snap daemon` (Phase 4)                                                                | 启动可选轻守护监听全局热键                                                         | 视子命令 (`status` 支持)                                                                                | 前台或后台守护可选                                                                                       |
+| `snap --version` / `-V` / `--help` / `-h`                                              | 输出版本与帮助 (80 列内、退出码表、`NO_COLOR=1` 零 ANSI)                           | 是 (`{ ok: true, version }` / `{ ok: true, help }`)                                                     | `--help` ≡ `-h`; 英文模式零 CJK                                                                          |
 
 ### 退出码约定
 
@@ -194,6 +190,11 @@ CaptureBackend      WindowEnumerator     OverlayHost / ClipboardBackend
 - **正统 Apple SwiftUI SDK 设置窗、macOS TCC 宿主指引与 17 轮安全加固 (`build.rs`, `macos/SnapSettingsUI.swift`, `src/settings_macos.rs`, `src/pal/macos.rs`, `src/pin_macos.rs`, `src/config.rs`)**: `build.rs` (macOS-only) 调 `xcrun swiftc -emit-library -static` 链接 `libclang_rt.osx.a` 与纯 Apple 系统框架 (`otool -L` 0 第三方动态库), 遵循 `0pt` 零布局跳变契约; 全仓经 17 轮审计收敛清零 `2 P0 + 4 P1 + 18 P2` (全路径 `O_NOFOLLOW` + `create_new(0o600)` + `symlink_metadata` 先于 `chmod`、有界配置/尺寸校验、子进程防僵尸回收与 AVIF/缓冲越界守卫, `162/162` Rust 单测 + `taut` 3 包 0 告警);
 - **零拷贝 `RgbView` 4K OCR、无分配 `ScrollStitcher` 与防驱逐 `TextEngine` (`src/ocr.rs`, `src/scroll.rs`, `src/text.rs`, `src/plugin/marker.rs`)**: 大图 (`> 1800px`) 基于零拷贝 `RgbView` (`~83.5 MB`/次) 并行 2D 重叠瓦片识别并配视觉行合并与 `>= 字形 + ~1mm` 马克笔校准; `ScrollStitcher` 采用 slab 无中途重分配画布与并行行签名; `TextEngine` 隔离静态/动态缓存并在热待机空闲时自动裁剪。
 
+### V8 默认实时透视叠加层与按需锁帧 ([ADR 0058](../adrs/0058-snap-live-transparent-overlay-and-freeze-on-lock.md))
+
+- **透明实时透视层 (`src/config.rs`, `src/render/parallel.rs`, `src/render/metal.rs`, `src/compositor/`, `src/pal/macos/window.rs`, `src/overlay/warm_macos.rs`)**: `CaptureMode::Live` 设为默认 (持久化字段 `captureMode`, 命令行 `--live` / `--freeze` 互斥覆盖并经 `WarmTriggerRequest.captureMode` 透传); macOS 启动跳过抓屏与 `SnapFastFreezeLayer`, 以透明 `NSWindow` / `CAMetalLayer` 绘制 `0x7300_0000` 暗幕与 `0x0100_0000` (`alpha = 1/255`) 镂空透传区并每 350ms 轻量刷新窗口栈, 实测 `warm_live` 唤醒 **`18ms`** (`cap=0ms`), 悬停态跳过放大镜与模糊保持视频原生流畅;
+- **锁帧冻结、悬停 `Enter` 一致性与防漂移 (`src/overlay/actions.rs`, `src/overlay/input.rs`)**: 悬停态首次按 `Enter` 与左键单击窗口一致, 默认 (`open_editor = true`) 调用 `freeze_live_frame_now` 并行抓取干净帧与 `locked_isolated_window` 后切入不透明编辑态, 二次 `Enter` 复制退出; `--quick` 或关闭 `open_editor` 时走 `capture_live_target_and_export` 直接导出; `compose_final_export_rgba` 优先复用 `locked_isolated_window` 避免标注后重抓导致视频帧漂移; 悬停态按 `F` 可原地冻帧, 按 `C`/`P`/`R`/`,`/`.`/`Cmd+A` 按需先锁帧; 设置页 (`src/settings_macos.rs`, `macos/SnapSettingsUI.swift`) 新增「默认捕获模式」切换。
+
 ## 8. 修订记录
 
 | 日期       | 修订                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -210,3 +211,4 @@ CaptureBackend      WindowEnumerator     OverlayHost / ClipboardBackend
 | 2026-12-18 | PAL 治理补齐: 在第 4 节固化「PAL 原生优先 / `xcap` 仅作跨端兜底 / 100% 稳妥原生即按 `target.'cfg(...)'` 彻底移除 `xcap` 并执行像素/透明度/坐标/多屏元数据行为对撞验收」原则, 并在 V7 补录 macOS 100% 零 `xcap` 落地、窗口/元素精准吸附校准、`build.rs` 链接 `libclang_rt.osx.a`、SwiftUI `0pt` 零布局跳变、`NonActivatingHudPanel` 与 `verify-release.sh` 契约                                                                                                                                          |
 | 2026-12-18 | 新增 [ADR 0051](../adrs/0051-snap-rust-core-native-shell-and-c-abi-boundary.md) 与第 4 节「Rust 核心 vs 平台原生壳层职责边界」表, 正式固化跨端 Rust 大脑 + 原生硬件/视觉薄壳 + `#[repr(C)]` 热边界分层架构                                                                                                                                                                                                                                                                                              |
 | 2026-12-18 | 终验收收敛同步: V7 补齐 macOS 零兜底依赖 (`xcap`/`fontdue`/`arboard` 全撤出 macOS + 4 项 `objc2-*` 精简)、`MmapU32Buffer`/`MmapU8Buffer` 热待机 `73-74 MB` (`-90.5%`) 与 `23.7-28.3ms` 唤醒、120Hz 增量合成、`vImage`/`ImageIO`/`RgbView`/slab `ScrollStitcher`、`#[repr(C)]` HUD FFI 及 17 轮安全收敛 (`162/162` 单测 + `taut` 0 告警)                                                                                                                                                                 |
+| 2026-12-27 | V8 演进: 新增 [ADR 0058](../adrs/0058-snap-live-transparent-overlay-and-freeze-on-lock.md), macOS 默认切换为实时透视透明叠加层 (`CaptureMode::Live` / `--live` / `--freeze` / 悬停 `F` 键冻帧, 实测 `warm_live` 唤醒 `18ms`), 悬停态首次 `Enter` 改为锁帧进编辑、二次 `Enter` 复制退出, 并以 `locked_isolated_window` 消除视频标注导出帧漂移 (`219/219` 单测全绿)                                                                                                                                       |

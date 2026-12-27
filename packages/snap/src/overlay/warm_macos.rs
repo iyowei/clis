@@ -334,6 +334,214 @@ impl WarmStandbyApp {
         event_loop.set_control_flow(ControlFlow::Wait);
     }
 
+    fn ensure_warm_windows_for_metas(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        metas: &[MonitorMeta],
+        primary_h: f64,
+    ) -> bool {
+        self.primary_height_logical = primary_h;
+        let matched = self.warm_windows.len() == metas.len()
+            && self.warm_windows.iter().zip(metas).all(|(slot, m)| {
+                let r = m.logical_rect();
+                slot.display_id == m.display_id
+                    && (slot.rect.x - r.x).abs() <= 1.0
+                    && (slot.rect.y - r.y).abs() <= 1.0
+                    && (slot.rect.w - r.w).abs() <= 1.0
+                    && (slot.rect.h - r.h).abs() <= 1.0
+                    && (slot.scale - m.scale_factor).abs() <= 0.05
+            });
+        if matched {
+            return true;
+        }
+        self.warm_windows.clear();
+        for m in metas {
+            let rect = m.logical_rect();
+            let Ok(slot) = Self::create_hidden_warm_window(
+                event_loop,
+                m.display_id,
+                m.is_primary,
+                rect,
+                primary_h,
+                m.scale_factor,
+            ) else {
+                self.warm_windows.clear();
+                return false;
+            };
+            self.warm_windows.push(slot);
+        }
+        true
+    }
+
+    fn handle_trigger_live(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        req: WarmTriggerRequest,
+        cfg: crate::config::SnapConfig,
+        trigger_started_at: Instant,
+        ipc_ms: Option<u64>,
+    ) {
+        let Some(lock) = SingleInstanceLock::try_acquire().ok().flatten() else {
+            self.deactivate_session();
+            return;
+        };
+        let metas = pal::macos::query_macos_active_display_metas();
+        if metas.is_empty() {
+            drop(lock);
+            self.deactivate_session();
+            return;
+        }
+        let primary_h = metas
+            .iter()
+            .find(|m| m.is_primary)
+            .map_or_else(|| metas[0].height_logical, |m| m.height_logical)
+            .max(1.0);
+        if !self.ensure_warm_windows_for_metas(event_loop, &metas, primary_h) {
+            drop(lock);
+            self.deactivate_session();
+            return;
+        }
+
+        let lang_override = req.locale.as_deref().and_then(LangPref::parse);
+        let locale = resolve_locale(lang_override);
+        let _ = std::thread::Builder::new()
+            .name("snap-preload".to_string())
+            .spawn(move || TextEngine::preload_for_locale(locale));
+
+        crate::telemetry::set_local_perf_enabled(cfg.record_perf_metrics);
+        let Ok(mut session) = RuntimeSessionConfig::resolve(
+            &cfg,
+            req.preset.as_deref(),
+            req.plugins.as_deref(),
+            req.no_plugins,
+        ) else {
+            drop(lock);
+            self.deactivate_session();
+            return;
+        };
+        session.capture_mode = crate::config::CaptureMode::Live;
+        let output_path = req.output.as_deref().map(PathBuf::from);
+        if let Some(fmt_raw) = req.format.as_deref()
+            && let Some(fmt) = OutputFormat::parse(fmt_raw)
+        {
+            session.output_format = fmt;
+        } else if let Some(out_fmt) = output_path.as_deref().and_then(OutputFormat::from_path) {
+            session.output_format = out_fmt;
+        }
+        if req.quick {
+            session.quick_mode = true;
+        }
+        let source = InteractiveSessionSource {
+            preset: req.preset,
+            plugins: req.plugins,
+            no_plugins: req.no_plugins,
+            lang_override,
+        };
+
+        let windows = pal::collect_window_rects_only(&metas);
+        let cursor_logical = pal::cursor_logical_position(primary_h);
+        let mut focus_idx = 0_usize;
+        for (i, meta) in metas.iter().enumerate() {
+            if let Some(pt) = cursor_logical
+                && meta.logical_rect().contains(pt)
+            {
+                focus_idx = i;
+            } else if meta.is_primary && cursor_logical.is_none() {
+                focus_idx = i;
+            }
+        }
+
+        let surface_started = Instant::now();
+        let mut app = OverlayApp::new_common(
+            true,
+            Some(lock),
+            locale,
+            source,
+            &session,
+            output_path,
+            Vec::new(),
+            windows,
+            primary_h,
+        );
+        app.is_live_preview = true;
+        app.hovered_monitor = focus_idx;
+        app.last_live_windows_poll = Instant::now();
+
+        for (i, (slot, meta)) in self.warm_windows.iter().zip(metas).enumerate() {
+            pal::macos::detach_fast_freeze_layer(&slot.window);
+            pal::macos::restore_macos_overlay_frame(
+                &slot.window,
+                slot.display_id,
+                slot.rect,
+                primary_h,
+                slot.scale,
+            );
+            pal::macos::set_macos_overlay_window_opaque(&slot.window, false);
+            slot.window.set_cursor(CursorIcon::Crosshair);
+            let Ok(display) = DisplaySurface::create_with_opacity(
+                slot.window.clone(),
+                meta.width_px,
+                meta.height_px,
+                meta.scale_factor,
+                false,
+            ) else {
+                self.deactivate_session();
+                return;
+            };
+            let cache = MonitorCanvasCache::empty_live(meta.width_px, meta.height_px);
+            app.window_to_mon.insert(slot.window.id(), i);
+            app.surfaces.push(MonitorSurface {
+                meta,
+                cache,
+                window: slot.window.clone(),
+                display,
+                last_cursor: CursorIcon::Crosshair,
+                ime_allowed: false,
+                ime_level_lowered: false,
+                prev_dirty_bounds: None,
+                prev_unbounded_full: true,
+                prev_mode_tag: 0,
+            });
+            app.cursor_px_per_mon.push(None);
+            app.snapped_rect_per_mon.push(None);
+            app.snapped_app_per_mon.push(None);
+            app.snapped_window_id_per_mon.push(None);
+            app.toolbar_layouts.push(ToolbarLayout::default());
+            app.toolbar_keys.push(None);
+        }
+
+        if let Some(pt) = cursor_logical
+            && let Some(surf) = app.surfaces.get(focus_idx)
+        {
+            let px = surf.meta.logical_to_local_px(pt);
+            app.update_hover(focus_idx, px);
+        }
+        let surface_ms = u64::try_from(surface_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let redraw_started = Instant::now();
+        app.redraw_all();
+        for (i, surf) in app.surfaces.iter_mut().enumerate() {
+            pal::macos::reveal_macos_overlay_window(&surf.window, i == focus_idx);
+            surf.display.finish_initial_reveal();
+        }
+        let redraw_ms = u64::try_from(redraw_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let wake_ms = u64::try_from(trigger_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        crate::telemetry::track(crate::telemetry::TelemetryEvent::SessionOpened {
+            launch_mode: "warm_live",
+            wake_ms,
+            ipc_ms,
+            capture_ms: Some(0),
+            freeze_ms: Some(0),
+            prep_ms: Some(0),
+            queue_wait_ms: Some(0),
+            surface_ms: Some(surface_ms),
+            redraw_ms: Some(redraw_ms),
+            monitor_count: u64::try_from(app.surfaces.len()).unwrap_or(0),
+            footprint_kb: crate::perf::current_phys_footprint_kb(),
+        });
+        self.active_tcc_host = (req.tcc_host_app, req.tcc_host_path);
+        self.active = Some(app);
+    }
+
     fn handle_trigger(&mut self, event_loop: &ActiveEventLoop, req: WarmTriggerRequest) {
         // 若当前已处于截图交互态或正在进入截图态, 严格忽略重复触发, 绝不销毁正在编辑中的截图会话
         if self.active.is_some() || self.pending.is_some() {
@@ -351,6 +559,22 @@ impl WarmStandbyApp {
             self.esc_monitor = pal::macos::MacosGlobalEscMonitor::install(move || {
                 let _ = proxy.send_event(WarmEvent::GlobalEscape);
             });
+        }
+
+        let cfg = load_config();
+        let effective_mode = req
+            .capture_mode
+            .as_deref()
+            .and_then(crate::config::CaptureMode::parse)
+            .unwrap_or(cfg.capture_mode);
+        if effective_live_preview(effective_mode) {
+            self.handle_trigger_live(event_loop, req, cfg, trigger_started_at, ipc_ms);
+            return;
+        }
+
+        // 确保冻结模式热窗口处于不透明黑底 (兼容前一轮实时透视会话后的切换)
+        for slot in &self.warm_windows {
+            pal::macos::set_macos_overlay_window_opaque(&slot.window, true);
         }
 
         // Phase 1 (极速 <=16ms 响应): 先无激活置前轻量 42% 暗幕底板 (不打断前台 App 焦点, 避免 hidesOnDeactivate 浮窗在抓屏前消失),

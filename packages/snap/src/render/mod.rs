@@ -150,15 +150,40 @@ impl DisplaySurface {
         height_px: u32,
         scale_factor: f64,
     ) -> Result<Self, String> {
+        Self::create_with_opacity(window, width_px, height_px, scale_factor, true)
+    }
+
+    pub fn create_with_opacity(
+        window: Arc<Window>,
+        width_px: u32,
+        height_px: u32,
+        scale_factor: f64,
+        opaque: bool,
+    ) -> Result<Self, String> {
         #[cfg(target_os = "macos")]
         {
-            if let Ok(m) = metal::MetalSurface::new(&window, width_px, height_px, scale_factor) {
+            if let Ok(m) = metal::MetalSurface::new_with_opacity(
+                &window,
+                width_px,
+                height_px,
+                scale_factor,
+                opaque,
+            ) {
                 return Ok(Self::Metal(m));
             }
         }
-        let _ = scale_factor;
+        let _ = (scale_factor, opaque);
         let sb = softbuf::SoftbufferSurface::new(window, width_px, height_px)?;
         Ok(Self::Softbuffer(sb))
+    }
+
+    pub fn set_opaque(&mut self, opaque: bool) {
+        #[cfg(target_os = "macos")]
+        if let Self::Metal(m) = self {
+            m.set_opaque(opaque);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = opaque;
     }
 
     /// 按需仅上传发生变化的脏矩形子区域至底层显示表面 (macOS Metal 支持多矩形局部上传并自动跨双/三缓冲并集防残影; `softbuffer` 自动回退整帧).

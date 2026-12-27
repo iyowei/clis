@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::config::CaptureMode;
 use crate::coords::LogicalRect;
 use crate::export::OutputFormat;
 use crate::i18n::LangPref;
@@ -24,6 +25,7 @@ pub struct CaptureArgs {
     pub plugins: Option<String>,
     pub no_plugins: bool,
     pub quick: bool,
+    pub capture_mode: Option<CaptureMode>,
     pub json: bool,
 }
 
@@ -423,6 +425,7 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
     let mut plugins: Option<String> = None;
     let mut no_plugins = false;
     let mut quick = false;
+    let mut capture_mode: Option<CaptureMode> = None;
 
     let mut i = 0;
     while i < slice.len() {
@@ -442,6 +445,26 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
             }
             "--quick" | "-q" => {
                 quick = true;
+                i += 1;
+            }
+            "--live" => {
+                if capture_mode == Some(CaptureMode::Freeze) {
+                    return Err(CliError::invalid(
+                        "--live and --freeze cannot be combined".to_string(),
+                        json,
+                    ));
+                }
+                capture_mode = Some(CaptureMode::Live);
+                i += 1;
+            }
+            "--freeze" => {
+                if capture_mode == Some(CaptureMode::Live) {
+                    return Err(CliError::invalid(
+                        "--live and --freeze cannot be combined".to_string(),
+                        json,
+                    ));
+                }
+                capture_mode = Some(CaptureMode::Freeze);
                 i += 1;
             }
             "--preset" => {
@@ -567,6 +590,7 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
             plugins,
             no_plugins,
             quick,
+            capture_mode,
             json,
         }),
     })
@@ -873,6 +897,7 @@ mod tests {
                 plugins: None,
                 no_plugins: false,
                 quick: false,
+                capture_mode: None,
                 json: true,
             })
         );
@@ -899,6 +924,7 @@ mod tests {
                 plugins: None,
                 no_plugins: false,
                 quick: true,
+                capture_mode: None,
                 json: false,
             })
         );
@@ -1035,5 +1061,20 @@ mod tests {
                 "expected reject for {bad_scroll:?}"
             );
         }
+    }
+
+    #[test]
+    fn parses_live_and_freeze_flags_and_rejects_combination() {
+        match parse_args(&args(&["--live"])).unwrap().command {
+            Command::Capture(c) => assert_eq!(c.capture_mode, Some(CaptureMode::Live)),
+            other => panic!("expected Capture, got {other:?}"),
+        }
+        match parse_args(&args(&["--freeze"])).unwrap().command {
+            Command::Capture(c) => assert_eq!(c.capture_mode, Some(CaptureMode::Freeze)),
+            other => panic!("expected Capture, got {other:?}"),
+        }
+        let err = parse_args(&args(&["--live", "--freeze"])).unwrap_err();
+        assert_eq!(err.code, "INVALID_ARGUMENT");
+        assert_eq!(err.exit_code, 2);
     }
 }

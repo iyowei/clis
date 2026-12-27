@@ -132,6 +132,34 @@ fn default_preset_name() -> String {
     "minimal".to_string()
 }
 
+/// 交互截图启动时的背景模式 (默认 Live 实时透视, 便于截取播放中的视频; Freeze 启动即冻结桌面, 便于保留右键菜单与 Tooltip).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureMode {
+    #[default]
+    Live,
+    Freeze,
+}
+
+impl CaptureMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Freeze => "freeze",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "live" => Some(Self::Live),
+            "freeze" | "frozen" => Some(Self::Freeze),
+            _ => None,
+        }
+    }
+}
+
 /// 窗口独立吸附截取时的背景处理策略 (默认 Transparent 透明抠出独立窗口).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -185,6 +213,8 @@ pub struct SnapConfig {
     #[serde(default)]
     pub window_background: WindowBackgroundMode,
     #[serde(default)]
+    pub capture_mode: CaptureMode,
+    #[serde(default)]
     pub save_capture_history: bool,
     #[serde(default)]
     pub after_capture: AfterCaptureConfig,
@@ -216,6 +246,7 @@ impl Default for SnapConfig {
             downscale_retina_2x: false,
             add_1px_border: false,
             window_background: WindowBackgroundMode::Transparent,
+            capture_mode: CaptureMode::Live,
             save_capture_history: false,
             after_capture: AfterCaptureConfig::default(),
             scroll_onboarding_dismissed: false,
@@ -675,6 +706,7 @@ pub struct RuntimeSessionConfig {
     pub downscale_retina_2x: bool,
     pub add_1px_border: bool,
     pub window_background: WindowBackgroundMode,
+    pub capture_mode: CaptureMode,
     pub save_capture_history: bool,
     pub after_capture: AfterCaptureConfig,
     pub quick_mode: bool,
@@ -740,6 +772,7 @@ impl RuntimeSessionConfig {
                 downscale_retina_2x: cfg.downscale_retina_2x,
                 add_1px_border: cfg.add_1px_border,
                 window_background: cfg.window_background,
+                capture_mode: cfg.capture_mode,
                 save_capture_history: cfg.save_capture_history,
                 after_capture: cfg.after_capture,
                 quick_mode: !cfg.after_capture.open_editor,
@@ -832,6 +865,7 @@ impl RuntimeSessionConfig {
             downscale_retina_2x: cfg.downscale_retina_2x,
             add_1px_border: cfg.add_1px_border,
             window_background: cfg.window_background,
+            capture_mode: cfg.capture_mode,
             save_capture_history: cfg.save_capture_history,
             after_capture: cfg.after_capture,
             quick_mode: !cfg.after_capture.open_editor,
@@ -1287,8 +1321,18 @@ mod tests {
         let disabled: SnapConfig =
             serde_json::from_str(r#"{"warmStandby": false}"#).expect("disabled warmStandby");
         assert!(!disabled.warm_standby);
+        assert_eq!(disabled.capture_mode, CaptureMode::Live);
         let serialized = serde_json::to_string(&disabled).expect("serialize");
         assert!(serialized.contains(r#""warmStandby":false"#));
+
+        let freeze_cfg: SnapConfig =
+            serde_json::from_str(r#"{"captureMode": "freeze"}"#).expect("freeze captureMode");
+        assert_eq!(freeze_cfg.capture_mode, CaptureMode::Freeze);
+        assert!(
+            serde_json::to_string(&freeze_cfg)
+                .expect("serialize")
+                .contains(r#""captureMode":"freeze""#)
+        );
     }
 
     #[test]

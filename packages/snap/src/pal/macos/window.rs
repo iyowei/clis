@@ -414,6 +414,25 @@ pub fn order_front_macos_overlay_without_activating(
     });
 }
 
+/// 动态切换 macOS 叠加窗透明模式 (实时透视态 `opaque=false` + `clearColor`, 冻帧编辑态 `opaque=true` + `blackColor`).
+pub fn set_macos_overlay_window_opaque(window: &Window, opaque: bool) {
+    autoreleasepool(|_| {
+        let Some(ns_window) = ns_window_from_winit(window) else {
+            return;
+        };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        ns_window.setOpaque(opaque);
+        let bg_color = if opaque {
+            NSColor::blackColor()
+        } else {
+            NSColor::clearColor()
+        };
+        ns_window.setBackgroundColor(Some(&bg_color));
+        CATransaction::commit();
+    });
+}
+
 /// 在完成冻结抓屏与窗口采集后抢占键盘焦点并置前为主窗 (并在 Metal 首帧替换视图层后复固焦点).
 pub fn activate_macos_overlay_window(window: &Window) {
     autoreleasepool(|_| {

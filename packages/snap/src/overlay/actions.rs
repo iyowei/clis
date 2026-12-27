@@ -2,6 +2,14 @@ use super::*;
 
 impl OverlayApp {
     pub(super) fn copy_hovered_color_and_finish(&mut self, event_loop: &ActiveEventLoop) {
+        if self.is_live_preview
+            && let Err(err) = self.freeze_live_frame_now(None)
+        {
+            self.release_instance_lock();
+            self.outcome = Err(err);
+            self.finish_session(event_loop);
+            return;
+        }
         let idx = self.hovered_monitor;
         let Some(surf) = self.surfaces.get(idx) else {
             return;
@@ -36,6 +44,248 @@ impl OverlayApp {
         self.finish_session(event_loop);
     }
 
+    /// 在实时透视模式下按当前瞬间抓取全屏干净帧 (排除自身叠加层) 并切换为不透明冻结画布;
+    /// 若传入 `target_isolated_wid`, 则在同一时刻并行抓取无壁纸独立透明窗口并缓存, 消除后续标注导出帧漂移.
+    pub(super) fn freeze_live_frame_now(
+        &mut self,
+        target_isolated_wid: Option<u32>,
+    ) -> Result<(), OverlayError> {
+        if !self.is_live_preview {
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let (cap_res, iso_opt) = std::thread::scope(|scope| {
+                let iso_handle = target_isolated_wid.filter(|&wid| wid > 0).map(|wid| {
+                    scope.spawn(move || {
+                        let iso_started = Instant::now();
+                        let res = pal::capture_isolated_window(wid);
+                        crate::telemetry::track(
+                            crate::telemetry::TelemetryEvent::IsolatedWindowCaptured {
+                                duration_ms: u64::try_from(iso_started.elapsed().as_millis())
+                                    .unwrap_or(u64::MAX),
+                                ok: res.is_some(),
+                            },
+                        );
+                        res.map(|(w, h, rgba)| (wid, w, h, rgba))
+                    })
+                });
+                let caps = pal::macos::capture_macos_cg_displays_excluding_self();
+                let iso = iso_handle.and_then(|h| h.join().ok().flatten());
+                (caps, iso)
+            });
+
+            let captures = cap_res.map_err(|msg| {
+                let is_perm = msg.to_ascii_lowercase().contains("permission");
+                let code = if is_perm {
+                    "PERMISSION_DENIED"
+                } else {
+                    "CAPTURE_FAILED"
+                };
+                let message = if is_perm && self.locale.is_zh() {
+                    "缺少 macOS「屏幕录制」权限; 请前往 系统设置 -> 隐私与安全性 -> 屏幕录制 为 snap 或触发宿主授权后重试".to_string()
+                } else if is_perm {
+                    "macOS Screen Recording permission required; grant access in System Settings -> Privacy & Security -> Screen Recording".to_string()
+                } else {
+                    msg
+                };
+                OverlayError { code, message }
+            })?;
+
+            let caches: Vec<(u32, MonitorCanvasCache)> = std::thread::scope(|scope| {
+                let handles: Vec<_> = captures
+                    .iter()
+                    .map(|cap| {
+                        scope.spawn(move || -> Option<(u32, MonitorCanvasCache)> {
+                            let argb = cap.to_argb_u32().ok()?;
+                            let cache = MonitorCanvasCache::from_argb_u32(
+                                cap.meta.width_px,
+                                cap.meta.height_px,
+                                argb,
+                            );
+                            Some((cap.meta.display_id, cache))
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .filter_map(|h| h.join().ok().flatten())
+                    .collect()
+            });
+            if caches.is_empty() {
+                return Err(OverlayError {
+                    code: "CAPTURE_FAILED",
+                    message: "failed to decode locked live frame".to_string(),
+                });
+            }
+
+            let cur_mon = self.hovered_monitor;
+            if let Some(pos) = self.cursor_px_per_mon.get(cur_mon).copied().flatten() {
+                self.captured_cursor = Some((cur_mon, pos));
+            }
+            for surf in &mut self.surfaces {
+                if let Some((_, cache)) =
+                    caches.iter().find(|(did, _)| *did == surf.meta.display_id)
+                {
+                    surf.meta.width_px = cache.width_px;
+                    surf.meta.height_px = cache.height_px;
+                    surf.cache = cache.clone();
+                }
+                surf.prev_dirty_bounds = None;
+                surf.prev_unbounded_full = true;
+                surf.prev_mode_tag = 0;
+                surf.display.set_opaque(true);
+                pal::macos::set_macos_overlay_window_opaque(&surf.window, true);
+            }
+            self.is_live_preview = false;
+            self.frame_locked_from_live = true;
+            self.locked_isolated_window = iso_opt;
+            self.scratch = OverlayScratch::default();
+            self.toolbar_keys.fill(None);
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = target_isolated_wid;
+            self.is_live_preview = false;
+            Ok(())
+        }
+    }
+
+    /// 实时透视态下直接按 `Enter` (无需先点击进标注编辑器) 立即隐藏叠加层并抓取目标实时帧完成导出.
+    pub(super) fn capture_live_target_and_export(
+        &mut self,
+        mon_idx: usize,
+        sel: PhysicalRect,
+        win_id: Option<u32>,
+        save_to_disk: bool,
+        lossless_optimize: bool,
+        event_loop: &ActiveEventLoop,
+    ) {
+        let Some(surf) = self.surfaces.get(mon_idx) else {
+            return;
+        };
+        let meta = surf.meta.clone();
+        let covers_entire_display =
+            sel.w >= meta.width_px.saturating_sub(2) && sel.h >= meta.height_px.saturating_sub(2);
+        let scale_factor = meta.scale_factor;
+        let sel_clamped = sel.clamp_to_bounds(meta.width_px, meta.height_px);
+        if sel_clamped.w == 0 || sel_clamped.h == 0 {
+            return;
+        }
+        self.record_selection_history(mon_idx, sel_clamped);
+        let compose_started = Instant::now();
+        self.hide_all_overlay_windows();
+
+        let captured: Option<(u32, u32, Vec<u8>)> = {
+            let mut got = None;
+            if let Some(wid) = win_id
+                && !covers_entire_display
+                && self.session.window_background == WindowBackgroundMode::Transparent
+                && matches!(self.selection_shape, SelectionShape::Rect)
+            {
+                let iso_started = Instant::now();
+                let res = pal::capture_isolated_window(wid);
+                crate::telemetry::track(crate::telemetry::TelemetryEvent::IsolatedWindowCaptured {
+                    duration_ms: u64::try_from(iso_started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    ok: res.is_some(),
+                });
+                if let Some((ww, wh, win_rgba)) = res
+                    && ww.abs_diff(sel_clamped.w) <= 2
+                    && wh.abs_diff(sel_clamped.h) <= 2
+                {
+                    got = Some((ww, wh, win_rgba));
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if got.is_none() {
+                let logical = LogicalRect {
+                    x: meta.origin_logical.x + f64::from(sel_clamped.x) / scale_factor.max(1.0),
+                    y: meta.origin_logical.y + f64::from(sel_clamped.y) / scale_factor.max(1.0),
+                    w: f64::from(sel_clamped.w) / scale_factor.max(1.0),
+                    h: f64::from(sel_clamped.h) / scale_factor.max(1.0),
+                };
+                let mut rect_rgba = Vec::new();
+                let self_pid = i32::try_from(std::process::id()).unwrap_or(0);
+                if let Some((rw, rh)) = pal::macos::capture_macos_rect_rgba_local_into(
+                    logical,
+                    self_pid,
+                    &mut rect_rgba,
+                ) && rw > 0
+                    && rh > 0
+                {
+                    got = Some((rw, rh, rect_rgba));
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if got.is_none()
+                && let Ok(caps) = pal::macos::capture_macos_cg_displays_excluding_self()
+                && let Some(cap) = caps.iter().find(|c| c.meta.display_id == meta.display_id)
+                && let Ok(argb) = cap.to_argb_u32()
+            {
+                let tmp_cache =
+                    MonitorCanvasCache::from_argb_u32(cap.meta.width_px, cap.meta.height_px, argb);
+                let (rw, rh, rgba) = export_selection_rgba_from_cache(
+                    &tmp_cache,
+                    sel_clamped,
+                    &[],
+                    &self.selection_shape,
+                    None,
+                    scale_factor as f32,
+                );
+                if rw > 0 && rh > 0 {
+                    got = Some((rw, rh, rgba));
+                }
+            }
+            got
+        };
+
+        let Some((mut raw_w, mut raw_h, mut raw_rgba)) = captured else {
+            let is_perm = !pal::has_screen_recording_permission();
+            let code = if is_perm {
+                "PERMISSION_DENIED"
+            } else {
+                "CAPTURE_FAILED"
+            };
+            let message = if is_perm && self.locale.is_zh() {
+                "缺少 macOS「屏幕录制」权限; 请前往 系统设置 -> 隐私与安全性 -> 屏幕录制 为 snap 或触发宿主授权后重试".to_string()
+            } else if is_perm {
+                "macOS Screen Recording permission required; grant access in System Settings -> Privacy & Security -> Screen Recording".to_string()
+            } else {
+                "failed to capture live target frame".to_string()
+            };
+            self.outcome = Err(OverlayError { code, message });
+            self.finish_session(event_loop);
+            return;
+        };
+
+        if self.session.add_1px_border {
+            apply_1px_border_rgba(raw_w, raw_h, &mut raw_rgba);
+        }
+        if let Some(bd) = self.plugins.backdrop.as_ref()
+            && bd.style != BackdropStyle::None
+        {
+            let (next_rgba, nw, nh) = apply_backdrop_rgba(&raw_rgba, raw_w, raw_h, bd);
+            raw_rgba = next_rgba;
+            raw_w = nw;
+            raw_h = nh;
+        }
+        let compose_ms = u64::try_from(compose_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.finalize_export_rgba(
+            mon_idx,
+            sel_clamped,
+            scale_factor,
+            raw_w,
+            raw_h,
+            raw_rgba,
+            compose_ms,
+            save_to_disk,
+            lossless_optimize,
+            event_loop,
+        );
+    }
+
     /// 统一「截取 → 标注 → 1px边框 → 背景美化」输出管线 (全选/Pin/快速捕捉/外部动作共享).
     pub(super) fn compose_final_export_rgba(
         &self,
@@ -52,7 +302,16 @@ impl OverlayApp {
             && !covers_entire_display
             && self.session.window_background == WindowBackgroundMode::Transparent
             && matches!(self.selection_shape, SelectionShape::Rect)
-            && let Some((ww, wh, mut win_rgba)) = {
+        {
+            // 优先复用锁帧时刻同步捕获的独立透明窗口像素, 避免视频播放期间标注与导出帧错位
+            let cached_iso = self
+                .locked_isolated_window
+                .as_ref()
+                .filter(|(lwid, ..)| *lwid == wid)
+                .map(|(_, ww, wh, rgba)| (*ww, *wh, rgba.clone()));
+            let iso_res = if cached_iso.is_some() {
+                cached_iso
+            } else if !self.frame_locked_from_live && self.history.items().is_empty() {
                 let iso_started = Instant::now();
                 let res = pal::capture_isolated_window(wid);
                 crate::telemetry::track(crate::telemetry::TelemetryEvent::IsolatedWindowCaptured {
@@ -61,16 +320,19 @@ impl OverlayApp {
                     ok: res.is_some(),
                 });
                 res
-            }
-            && ww > 0
-            && wh > 0
-        {
-            let size_exact = ww == sel.w && wh == sel.h;
-            let size_near = ww.abs_diff(sel.w) <= 2 && wh.abs_diff(sel.h) <= 2;
-            if size_exact
-                || (size_near && self.history.items().is_empty() && captured_cursor.is_none())
+            } else {
+                None
+            };
+            if let Some((ww, wh, mut win_rgba)) = iso_res
+                && ww > 0
+                && wh > 0
+                && (ww == sel.w && wh == sel.h
+                    || (ww.abs_diff(sel.w) <= 2
+                        && wh.abs_diff(sel.h) <= 2
+                        && self.history.items().is_empty()
+                        && captured_cursor.is_none()))
             {
-                if size_exact {
+                if ww == sel.w && wh == sel.h {
                     composite_crop_rgba(
                         &mut win_rgba,
                         ww,
@@ -83,7 +345,6 @@ impl OverlayApp {
                 }
                 (ww, wh, win_rgba)
             } else {
-                // 若独立抓窗尺寸与选区明显不一致 (如全屏缩放/异常透明空带裁剪后缩小), 回退到 1:1 冻结帧缓存避免白边或缩水
                 export_selection_rgba_from_cache(
                     &surf.cache,
                     sel,
@@ -146,6 +407,7 @@ impl OverlayApp {
         self.snapped_app_per_mon.clear();
         self.snapped_window_id_per_mon.clear();
         self.last_ax_cache = None;
+        self.locked_isolated_window = None;
         self.invalidate_marker_ocr();
         self.toolbar_layouts.clear();
         self.toolbar_keys.clear();
@@ -231,6 +493,34 @@ impl OverlayApp {
             return;
         };
         self.hide_all_overlay_windows();
+        self.finalize_export_rgba(
+            mon_idx,
+            sel,
+            scale_factor,
+            raw_w,
+            raw_h,
+            raw_rgba,
+            compose_ms,
+            save_to_disk,
+            lossless_optimize,
+            event_loop,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finalize_export_rgba(
+        &mut self,
+        mon_idx: usize,
+        sel: PhysicalRect,
+        scale_factor: f64,
+        raw_w: u32,
+        raw_h: u32,
+        raw_rgba: Vec<u8>,
+        compose_ms: u64,
+        save_to_disk: bool,
+        lossless_optimize: bool,
+        event_loop: &ActiveEventLoop,
+    ) {
         let format = self
             .output_path
             .as_deref()
@@ -499,6 +789,21 @@ impl OverlayApp {
         let Some((mon_idx, sel)) = self.selected_monitor_and_rect() else {
             return;
         };
+        if self.is_live_preview {
+            let target_iso_wid = self.selected_window_id.filter(|_| {
+                self.surfaces.get(mon_idx).is_some_and(|s| {
+                    !(sel.w >= s.cache.width_px.saturating_sub(2)
+                        && sel.h >= s.cache.height_px.saturating_sub(2))
+                }) && self.session.window_background == WindowBackgroundMode::Transparent
+                    && matches!(self.selection_shape, SelectionShape::Rect)
+            });
+            if let Err(err) = self.freeze_live_frame_now(target_iso_wid) {
+                self.release_instance_lock();
+                self.outcome = Err(err);
+                self.finish_session(event_loop);
+                return;
+            }
+        }
         self.record_selection_history(mon_idx, sel);
         let compose_started = Instant::now();
         let Some((raw_w, raw_h, raw_rgba)) = self.compose_final_export_rgba(mon_idx, sel) else {
@@ -687,6 +992,14 @@ impl OverlayApp {
         let Some((mon_idx, sel)) = self.selected_monitor_and_rect() else {
             return;
         };
+        if self.is_live_preview
+            && let Err(err) = self.freeze_live_frame_now(self.selected_window_id)
+        {
+            self.release_instance_lock();
+            self.outcome = Err(err);
+            self.finish_session(event_loop);
+            return;
+        }
         self.record_selection_history(mon_idx, sel);
         let Some((w, h, rgba)) = self.compose_final_export_rgba(mon_idx, sel) else {
             return;
@@ -749,6 +1062,14 @@ impl OverlayApp {
         let Some((mon_idx, sel)) = self.selected_monitor_and_rect() else {
             return;
         };
+        if self.is_live_preview
+            && let Err(err) = self.freeze_live_frame_now(None)
+        {
+            self.release_instance_lock();
+            self.outcome = Err(err);
+            self.finish_session(event_loop);
+            return;
+        }
         let captured_cursor = self.captured_cursor_for_selection(mon_idx, sel);
         self.record_selection_history(mon_idx, sel);
         let Some(surf) = self.surfaces.get(mon_idx) else {
@@ -896,6 +1217,14 @@ impl OverlayApp {
         let Some((mon_idx, sel)) = self.selected_monitor_and_rect() else {
             return;
         };
+        if self.is_live_preview
+            && let Err(err) = self.freeze_live_frame_now(self.selected_window_id)
+        {
+            self.release_instance_lock();
+            self.outcome = Err(err);
+            self.finish_session(event_loop);
+            return;
+        }
         self.record_selection_history(mon_idx, sel);
         let Some((w, h, rgba)) = self.compose_final_export_rgba(mon_idx, sel) else {
             return;

@@ -60,7 +60,7 @@ pub use window::{
     enforce_macos_overlay_frame, hide_macos_overlay_window,
     order_front_macos_overlay_without_activating, prepare_macos_overlay_window,
     reset_macos_overlay_layer, restore_macos_overlay_frame, reveal_macos_overlay_window,
-    set_macos_overlay_ime_mode,
+    set_macos_overlay_ime_mode, set_macos_overlay_window_opaque,
 };
 
 #[cfg(test)]

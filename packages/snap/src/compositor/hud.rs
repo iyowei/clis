@@ -52,7 +52,7 @@ pub(super) fn compute_shortcut_hud_layout(
         None
     };
 
-    let rows = vec![
+    let mut rows = vec![
         (
             vec![
                 HudKeyToken::Key("W"),
@@ -93,6 +93,9 @@ pub(super) fn compute_shortcut_hud_layout(
             cursor_tag,
         ),
     ];
+    if state.is_live_preview {
+        rows.insert(0, (vec![HudKeyToken::Key("F")], hud.freeze_live, None));
+    }
 
     let keycap_w = |label: &str| -> f32 {
         if label.chars().count() <= 1 {

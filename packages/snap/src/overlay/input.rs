@@ -371,6 +371,7 @@ impl OverlayApp {
                     let scale = self.surfaces[idx].meta.scale_factor;
                     if let Some(kind) = hit_test_selection_handle(rect, pos, scale) {
                         self.selected_window_id = None;
+                        self.locked_isolated_window = None;
                         self.invalidate_marker_ocr();
                         self.mode = InteractionMode::ResizingSelection {
                             monitor_idx: idx,
@@ -415,6 +416,7 @@ impl OverlayApp {
                             return;
                         }
                         self.last_click_at = Some((Instant::now(), pos, idx));
+                        self.locked_isolated_window = None;
                         self.invalidate_marker_ocr();
                         self.mode = InteractionMode::MovingSelection {
                             monitor_idx: idx,
@@ -426,6 +428,7 @@ impl OverlayApp {
                     self.history = SceneHistory::new();
                     self.selected_ids.clear();
                     self.select_drag = None;
+                    self.locked_isolated_window = None;
                     self.set_hovered_toolbar(None);
                     self.drag_move_last_px = Some(pos);
                     self.mode = InteractionMode::DraggingSelection {
@@ -729,6 +732,35 @@ impl OverlayApp {
                 if dragged.w >= 6 && dragged.h >= 6 {
                     self.history_cursor = None;
                     self.selected_window_id = None;
+                    self.locked_isolated_window = None;
+                    if self.is_live_preview {
+                        if self.session.quick_mode || !self.session.after_capture.open_editor {
+                            if !self.session.after_capture.pin_to_screen {
+                                self.capture_live_target_and_export(
+                                    monitor_idx,
+                                    dragged,
+                                    None,
+                                    self.session.after_capture.save_to_disk
+                                        || self.output_path.is_some(),
+                                    false,
+                                    event_loop,
+                                );
+                                return;
+                            }
+                            self.mode = InteractionMode::Selected {
+                                monitor_idx,
+                                rect: dragged,
+                            };
+                            self.execute_quick_capture_and_finish(event_loop);
+                            return;
+                        }
+                        if let Err(err) = self.freeze_live_frame_now(None) {
+                            self.release_instance_lock();
+                            self.outcome = Err(err);
+                            self.finish_session(event_loop);
+                            return;
+                        }
+                    }
                     self.mode = InteractionMode::Selected {
                         monitor_idx,
                         rect: dragged,
@@ -740,7 +772,45 @@ impl OverlayApp {
                     }
                 } else if let Some(win_rect) = self.snapped_rect_per_mon[idx] {
                     self.history_cursor = None;
-                    self.selected_window_id = self.snapped_window_id_per_mon[idx];
+                    let win_id = self.snapped_window_id_per_mon[idx];
+                    self.selected_window_id = win_id;
+                    self.locked_isolated_window = None;
+                    if self.is_live_preview {
+                        if self.session.quick_mode || !self.session.after_capture.open_editor {
+                            if !self.session.after_capture.pin_to_screen {
+                                self.capture_live_target_and_export(
+                                    monitor_idx,
+                                    win_rect,
+                                    win_id,
+                                    self.session.after_capture.save_to_disk
+                                        || self.output_path.is_some(),
+                                    false,
+                                    event_loop,
+                                );
+                                return;
+                            }
+                            self.mode = InteractionMode::Selected {
+                                monitor_idx,
+                                rect: win_rect,
+                            };
+                            self.execute_quick_capture_and_finish(event_loop);
+                            return;
+                        }
+                        let target_iso_wid = win_id.filter(|_| {
+                            self.surfaces.get(monitor_idx).is_some_and(|s| {
+                                !(win_rect.w >= s.cache.width_px.saturating_sub(2)
+                                    && win_rect.h >= s.cache.height_px.saturating_sub(2))
+                            }) && self.session.window_background
+                                == WindowBackgroundMode::Transparent
+                                && matches!(self.selection_shape, SelectionShape::Rect)
+                        });
+                        if let Err(err) = self.freeze_live_frame_now(target_iso_wid) {
+                            self.release_instance_lock();
+                            self.outcome = Err(err);
+                            self.finish_session(event_loop);
+                            return;
+                        }
+                    }
                     self.mode = InteractionMode::Selected {
                         monitor_idx,
                         rect: win_rect,
@@ -1320,7 +1390,7 @@ impl ApplicationHandler for OverlayApp {
                 .with_decorations(false)
                 .with_resizable(false)
                 .with_visible(false)
-                .with_transparent(false)
+                .with_transparent(self.is_live_preview)
                 .with_position(LogicalPosition::new(mon_rect.x, mon_rect.y))
                 .with_inner_size(LogicalSize::new(mon_rect.w, mon_rect.h));
             #[cfg(target_os = "macos")]
@@ -1344,19 +1414,25 @@ impl ApplicationHandler for OverlayApp {
             window.set_cursor(CursorIcon::Crosshair);
 
             #[cfg(target_os = "macos")]
-            pal::macos::prepare_macos_overlay_window(
-                &window,
-                snap.meta.display_id,
-                mon_rect,
-                self.primary_height_logical,
-                snap.meta.scale_factor,
-            );
+            {
+                pal::macos::prepare_macos_overlay_window(
+                    &window,
+                    snap.meta.display_id,
+                    mon_rect,
+                    self.primary_height_logical,
+                    snap.meta.scale_factor,
+                );
+                if self.is_live_preview {
+                    pal::macos::set_macos_overlay_window_opaque(&window, false);
+                }
+            }
 
-            let display = match DisplaySurface::create(
+            let display = match DisplaySurface::create_with_opacity(
                 window.clone(),
                 snap.meta.width_px,
                 snap.meta.height_px,
                 snap.meta.scale_factor,
+                !self.is_live_preview,
             ) {
                 Ok(d) => d,
                 Err(msg) => {
@@ -1371,7 +1447,11 @@ impl ApplicationHandler for OverlayApp {
             };
 
             self.window_to_mon.insert(window.id(), i);
-            let cache = MonitorCanvasCache::from_snapshot(&snap);
+            let cache = if self.is_live_preview {
+                MonitorCanvasCache::empty_live(snap.meta.width_px, snap.meta.height_px)
+            } else {
+                MonitorCanvasCache::from_snapshot(&snap)
+            };
             let meta = snap.meta;
             drop(snap.rgba);
             self.surfaces.push(MonitorSurface {
@@ -1398,7 +1478,9 @@ impl ApplicationHandler for OverlayApp {
             && let Some(surf) = self.surfaces.get(focus_idx)
         {
             let px = surf.meta.logical_to_local_px(pt);
-            self.captured_cursor = Some((focus_idx, px));
+            if !self.is_live_preview {
+                self.captured_cursor = Some((focus_idx, px));
+            }
             self.update_hover(focus_idx, px);
         }
         self.redraw_all();
@@ -1429,6 +1511,28 @@ impl ApplicationHandler for OverlayApp {
         let now = Instant::now();
         let next_config_poll = self.last_config_poll + Duration::from_millis(250);
         let mut next_wake = next_config_poll;
+        // 实时透视悬停期轻量刷新可见窗口 Z-order 栈, 避免视频窗移动/全屏/切换后吸附框失准
+        if self.is_live_preview && matches!(self.mode, InteractionMode::Hovering) {
+            let poll_interval = Duration::from_millis(350);
+            if now.duration_since(self.last_live_windows_poll) >= poll_interval {
+                self.last_live_windows_poll = now;
+                let metas: Vec<MonitorMeta> =
+                    self.surfaces.iter().map(|s| s.meta.clone()).collect();
+                self.windows_z = pal::collect_window_rects_only(&metas);
+                let hm = self.hovered_monitor;
+                if let Some(pos) = self.cursor_px_per_mon.get(hm).copied().flatten() {
+                    let prev_rect = self.snapped_rect_per_mon.get(hm).copied().flatten();
+                    let prev_wid = self.snapped_window_id_per_mon.get(hm).copied().flatten();
+                    self.update_hover(hm, pos);
+                    let next_rect = self.snapped_rect_per_mon.get(hm).copied().flatten();
+                    let next_wid = self.snapped_window_id_per_mon.get(hm).copied().flatten();
+                    if prev_rect != next_rect || prev_wid != next_wid {
+                        self.redraw_active_monitor(hm);
+                    }
+                }
+            }
+            next_wake = next_wake.min(self.last_live_windows_poll + poll_interval);
+        }
         if self.marker_ocr_rx.is_some() {
             next_wake = next_wake.min(now + Duration::from_millis(16));
         }
@@ -2153,11 +2257,73 @@ impl ApplicationHandler for OverlayApp {
                         return;
                     }
                     Key::Named(NamedKey::Enter) => {
-                        self.export_and_finish(
-                            event_loop,
-                            shift,
-                            self.modifiers.alt_key() && self.plugins.optimize.is_some(),
-                        );
+                        let save = shift;
+                        let lossless = self.modifiers.alt_key() && self.plugins.optimize.is_some();
+                        if matches!(self.mode, InteractionMode::Hovering) {
+                            let mon_idx = self.hovered_monitor;
+                            if let Some((w, h)) = self
+                                .surfaces
+                                .get(mon_idx)
+                                .map(|s| (s.cache.width_px, s.cache.height_px))
+                            {
+                                let snapped =
+                                    self.snapped_rect_per_mon.get(mon_idx).copied().flatten();
+                                let sel = snapped.unwrap_or(PhysicalRect { x: 0, y: 0, w, h });
+                                let win_id = snapped.and_then(|_| {
+                                    self.snapped_window_id_per_mon
+                                        .get(mon_idx)
+                                        .copied()
+                                        .flatten()
+                                });
+                                if self.session.quick_mode
+                                    || !self.session.after_capture.open_editor
+                                {
+                                    if self.is_live_preview
+                                        && !self.session.after_capture.pin_to_screen
+                                    {
+                                        self.capture_live_target_and_export(
+                                            mon_idx, sel, win_id, save, lossless, event_loop,
+                                        );
+                                    } else {
+                                        self.selected_window_id = win_id;
+                                        self.locked_isolated_window = None;
+                                        self.mode = InteractionMode::Selected {
+                                            monitor_idx: mon_idx,
+                                            rect: sel,
+                                        };
+                                        self.execute_quick_capture_and_finish(event_loop);
+                                    }
+                                    return;
+                                }
+                                self.history_cursor = None;
+                                self.selected_window_id = win_id;
+                                self.locked_isolated_window = None;
+                                if self.is_live_preview {
+                                    let target_iso_wid = win_id.filter(|_| {
+                                        !(sel.w >= w.saturating_sub(2)
+                                            && sel.h >= h.saturating_sub(2))
+                                            && self.session.window_background
+                                                == WindowBackgroundMode::Transparent
+                                            && matches!(self.selection_shape, SelectionShape::Rect)
+                                    });
+                                    if let Err(err) = self.freeze_live_frame_now(target_iso_wid) {
+                                        self.release_instance_lock();
+                                        self.outcome = Err(err);
+                                        self.finish_session(event_loop);
+                                        return;
+                                    }
+                                }
+                                self.mode = InteractionMode::Selected {
+                                    monitor_idx: mon_idx,
+                                    rect: sel,
+                                };
+                                self.sync_tool_scale(mon_idx);
+                                self.on_selection_changed();
+                                self.redraw_all();
+                            }
+                            return;
+                        }
+                        self.export_and_finish(event_loop, save, lossless);
                         return;
                     }
                     Key::Named(NamedKey::F1)
@@ -2292,6 +2458,14 @@ impl ApplicationHandler for OverlayApp {
                                     (i + 1).min(self.capture_history.len().saturating_sub(1))
                                 }
                             };
+                            if self.is_live_preview
+                                && let Err(err) = self.freeze_live_frame_now(None)
+                            {
+                                self.release_instance_lock();
+                                self.outcome = Err(err);
+                                self.finish_session(event_loop);
+                                return;
+                            }
                             if self.apply_history_entry(next_idx) {
                                 self.redraw_all();
                             }
@@ -2305,6 +2479,14 @@ impl ApplicationHandler for OverlayApp {
                             }
                         }
                         KeyCode::KeyR if !cmd => {
+                            if self.is_live_preview
+                                && let Err(err) = self.freeze_live_frame_now(None)
+                            {
+                                self.release_instance_lock();
+                                self.outcome = Err(err);
+                                self.finish_session(event_loop);
+                                return;
+                            }
                             if self.apply_history_entry(0) {
                                 if shift {
                                     self.export_and_finish(event_loop, false, false);
@@ -2476,6 +2658,14 @@ impl ApplicationHandler for OverlayApp {
                                     .selected_monitor_and_rect()
                                     .map_or(self.hovered_monitor, |(m, _)| m)
                                     .min(self.surfaces.len().saturating_sub(1));
+                                if self.is_live_preview
+                                    && let Err(err) = self.freeze_live_frame_now(None)
+                                {
+                                    self.release_instance_lock();
+                                    self.outcome = Err(err);
+                                    self.finish_session(event_loop);
+                                    return;
+                                }
                                 if let Some(surf) = self.surfaces.get(target_mon) {
                                     let rect = PhysicalRect {
                                         x: 0,
@@ -2485,6 +2675,7 @@ impl ApplicationHandler for OverlayApp {
                                     };
                                     self.hovered_monitor = target_mon;
                                     self.history_cursor = None;
+                                    self.locked_isolated_window = None;
                                     self.set_hovered_toolbar(None);
                                     self.mode = InteractionMode::Selected {
                                         monitor_idx: target_mon,
@@ -2570,6 +2761,19 @@ impl ApplicationHandler for OverlayApp {
                         {
                             self.toggle_tool(ActiveTool::Backdrop);
                             self.redraw_all();
+                        }
+                        KeyCode::KeyF
+                            if !cmd
+                                && matches!(self.mode, InteractionMode::Hovering)
+                                && self.is_live_preview =>
+                        {
+                            if let Err(err) = self.freeze_live_frame_now(None) {
+                                self.release_instance_lock();
+                                self.outcome = Err(err);
+                                self.finish_session(event_loop);
+                            } else {
+                                self.redraw_all();
+                            }
                         }
                         KeyCode::KeyF
                             if !cmd
@@ -2661,6 +2865,10 @@ impl OverlayApp {
 
         Self {
             warm_mode,
+            is_live_preview: false,
+            frame_locked_from_live: false,
+            locked_isolated_window: None,
+            last_live_windows_poll: Instant::now(),
             lock,
             locale,
             source,

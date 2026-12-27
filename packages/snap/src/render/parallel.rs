@@ -4,10 +4,145 @@ use crate::coords::PhysicalRect;
 use crate::plugin::DrawPrimitive;
 use crate::scene::AnnotationItem;
 
+/// 实时透视模式外部暗幕像素 (预乘 Alpha ≈ 45% 黑色, 让未吸附区域柔和压暗).
+pub const LIVE_DIM_PIXEL: u32 = 0x7300_0000;
+/// 实时透视模式镂空透传像素 (预乘 Alpha = 1/255 ≈ 0.39%, 肉眼完全透明且保证 macOS WindowServer 拦截鼠标点击而不穿透暂停底层视频).
+pub const LIVE_HOLE_PIXEL: u32 = 0x0100_0000;
+
 #[inline]
 #[must_use]
 pub const fn pack_rgb(r: u8, g: u8, b: u8) -> u32 {
     0xFF00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+}
+
+#[inline]
+#[must_use]
+pub const fn div255(x: u32) -> u32 {
+    let t = x + 128;
+    (t + (t >> 8)) >> 8
+}
+
+/// 预乘 Alpha Porter-Duff SrcOver 合成 (用于实时透视透明叠加层, 保证抗锯齿阴影与文字边缘无黑边且 Alpha 数学精确).
+#[inline]
+#[must_use]
+pub const fn blend_pixel_premul_alpha(bg: u32, sa: u32, sr_pm: u32, sg_pm: u32, sb_pm: u32) -> u32 {
+    if sa == 0 {
+        return bg;
+    }
+    if sa >= 255 {
+        return 0xFF00_0000 | (sr_pm << 16) | (sg_pm << 8) | sb_pm;
+    }
+    let inv = 255 - sa;
+    let ba = (bg >> 24) & 0xff;
+    let br = (bg >> 16) & 0xff;
+    let bg_c = (bg >> 8) & 0xff;
+    let bb = bg & 0xff;
+    let na = sa + div255(ba * inv);
+    let nr = sr_pm + div255(br * inv);
+    let ng = sg_pm + div255(bg_c * inv);
+    let nb = sb_pm + div255(bb * inv);
+    let na = if na > 255 { 255 } else { na };
+    let nr = if nr > na { na } else { nr };
+    let ng = if ng > na { na } else { ng };
+    let nb = if nb > na { na } else { nb };
+    (na << 24) | (nr << 16) | (ng << 8) | nb
+}
+
+/// 实时透视模式局部脏矩形填充 (外部 45% 透明暗幕, 选区/吸附窗内部透明透传视频).
+pub fn blit_live_mask_with_reveal_subrect(
+    dst: &mut [u32],
+    mon_w: u32,
+    mon_h: u32,
+    clip: PhysicalRect,
+    reveal: Option<PhysicalRect>,
+) {
+    let stride = mon_w as usize;
+    if stride == 0 || mon_h == 0 {
+        return;
+    }
+    let clamped = clip.clamp_to_bounds(mon_w, mon_h);
+    if clamped.w == 0 || clamped.h == 0 {
+        return;
+    }
+    let cx1 = clamped.x as usize;
+    let cx2 = (cx1 + clamped.w as usize).min(stride);
+    let cy1 = clamped.y as usize;
+    let cy2 = (cy1 + clamped.h as usize).min(dst.len() / stride);
+    if cx2 <= cx1 || cy2 <= cy1 {
+        return;
+    }
+    let process_row = |y: usize, d_full: &mut [u32]| {
+        let in_rect = reveal.filter(|r| {
+            let y1 = r.y.max(0) as usize;
+            let y2 = y1 + (r.h as usize);
+            y >= y1 && y < y2
+        });
+        let Some(c) = in_rect else {
+            d_full[cx1..cx2].fill(LIVE_DIM_PIXEL);
+            return;
+        };
+        let rx1 = (c.x.max(0) as usize).clamp(cx1, cx2);
+        let rx2 = (c.x.max(0) as usize + c.w as usize).clamp(rx1, cx2);
+        if rx1 > cx1 {
+            d_full[cx1..rx1].fill(LIVE_DIM_PIXEL);
+        }
+        if rx2 > rx1 {
+            d_full[rx1..rx2].fill(LIVE_HOLE_PIXEL);
+        }
+        if rx2 < cx2 {
+            d_full[rx2..cx2].fill(LIVE_DIM_PIXEL);
+        }
+    };
+    let sub_area = (cx2 - cx1).saturating_mul(cy2 - cy1);
+    let row_start = cy1 * stride;
+    let row_end = cy2 * stride;
+    if sub_area >= 65_536 {
+        dst[row_start..row_end]
+            .par_chunks_mut(stride)
+            .enumerate()
+            .for_each(|(off, d_row)| process_row(cy1 + off, d_row));
+    } else {
+        for y in cy1..cy2 {
+            let off = y * stride;
+            process_row(y, &mut dst[off..off + stride]);
+        }
+    }
+}
+
+/// 实时透视模式全屏并行填充 (外部 45% 透明暗幕, 选区/吸附窗内部透明透传视频).
+pub fn blit_live_mask_with_reveal_parallel(
+    dst: &mut [u32],
+    mon_w: u32,
+    reveal: Option<PhysicalRect>,
+) {
+    let stride = mon_w as usize;
+    if stride == 0 {
+        return;
+    }
+    dst.par_chunks_mut(stride)
+        .enumerate()
+        .for_each(|(y, d_row)| {
+            let in_rect = reveal.filter(|r| {
+                let y1 = r.y.max(0) as usize;
+                let y2 = y1 + (r.h as usize);
+                y >= y1 && y < y2
+            });
+            let Some(c) = in_rect else {
+                d_row.fill(LIVE_DIM_PIXEL);
+                return;
+            };
+            let x1 = (c.x.max(0) as usize).min(stride);
+            let x2 = (x1 + (c.w as usize)).min(stride);
+            if x1 > 0 {
+                d_row[..x1].fill(LIVE_DIM_PIXEL);
+            }
+            if x2 > x1 {
+                d_row[x1..x2].fill(LIVE_HOLE_PIXEL);
+            }
+            if x2 < d_row.len() {
+                d_row[x2..].fill(LIVE_DIM_PIXEL);
+            }
+        });
 }
 
 #[inline]

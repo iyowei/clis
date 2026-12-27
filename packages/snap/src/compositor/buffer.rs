@@ -286,6 +286,7 @@ pub(super) struct BufBaseState {
     pub(super) mon_w: u32,
     pub(super) mon_h: u32,
     pub(super) reveal_rect: Option<PhysicalRect>,
+    pub(super) had_live_preview: bool,
     pub(super) had_nonrect_mask: bool,
     pub(super) had_selection_effects: bool,
     pub(super) overlay_rects: Vec<PhysicalRect>,
@@ -483,6 +484,7 @@ pub struct OverlayScratch {
     pub(super) cached_shape_mask: Option<ShapeMask>,
     pub(super) frosted_cache: FrostedBackdropCache,
     pub(super) active_cache_ptr: usize,
+    pub(super) live_alpha_mode: bool,
     pub(super) cur_overlay_rects: Vec<PhysicalRect>,
     pub(super) last_dirty_batch: crate::render::DirtyRectBatch,
     pub(super) buf_states: Vec<BufBaseState>,
@@ -575,6 +577,7 @@ impl OverlayScratch {
             mon_h,
             sub_rect,
             &self.pixmap_buf.as_mut_slice()[..need],
+            self.live_alpha_mode,
         );
         self.record_overlay_rect(sub_rect);
     }
@@ -592,6 +595,16 @@ impl MonitorCanvasCache {
             width_px: w,
             height_px: h,
             orig_argb: Arc::new(orig_argb),
+        }
+    }
+
+    /// 构造零像素占用的实时透视占位缓存 (未点击锁帧前零 4K 缓冲分配, 画面由底层 WindowServer 实时透传).
+    #[must_use]
+    pub fn empty_live(width_px: u32, height_px: u32) -> Self {
+        Self {
+            width_px,
+            height_px,
+            orig_argb: Arc::new(PixelU32Buffer::zeroed(0)),
         }
     }
 

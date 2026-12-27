@@ -92,6 +92,7 @@ impl OverlayApp {
 
     pub(super) fn reset_to_hovering(&mut self) {
         self.mode = InteractionMode::Hovering;
+        self.locked_isolated_window = None;
         self.set_hovered_toolbar(None);
         self.deactivate_tool();
         self.history = SceneHistory::new();

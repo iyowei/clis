@@ -11,6 +11,7 @@ pub enum SnapDetectMode {
 /// 渲染一帧所需的叠加层状态快照.
 pub struct OverlayRenderState<'a> {
     pub locale: Locale,
+    pub is_live_preview: bool,
     pub is_hovering: bool,
     pub show_crosshair: bool,
     pub show_magnifier: bool,
@@ -157,8 +158,13 @@ pub fn render_overlay_frame(
     let theme = PlatformTheme::native();
     let mon_w = cache.width_px;
     let mon_h = cache.height_px;
-    let len = buf.len().min(cache.orig_argb.len());
+    let len = if state.is_live_preview {
+        buf.len()
+    } else {
+        buf.len().min(cache.orig_argb.len())
+    };
     let s = state.scale.clamp(1.0, 3.0) as f32;
+    scratch.live_alpha_mode = state.is_live_preview;
 
     let reveal_rect = if state.is_hovering {
         state.snapped_window
@@ -168,7 +174,8 @@ pub fn render_overlay_frame(
     .map(|r| r.clamp_to_bounds(mon_w, mon_h))
     .filter(|r| r.w > 0 && r.h > 0);
 
-    let has_nonrect_mask = !state.is_hovering && !state.selection_shape.is_rect();
+    let has_nonrect_mask =
+        !state.is_live_preview && !state.is_hovering && !state.selection_shape.is_rect();
     if has_nonrect_mask && let Some(c) = reveal_rect {
         let _ = scratch.get_shape_mask(state.selection_shape, c.w, c.h, s);
     }
@@ -199,7 +206,11 @@ pub fn render_overlay_frame(
             || state.backdrop_style != BackdropStyle::None);
 
     let buf_ptr = buf.as_ptr() as usize;
-    let cache_ptr = cache.orig_argb.as_ptr() as usize;
+    let cache_ptr = if state.is_live_preview {
+        0
+    } else {
+        cache.orig_argb.as_ptr() as usize
+    };
     scratch.active_cache_ptr = cache_ptr;
     scratch.cur_overlay_rects.clear();
 
@@ -211,6 +222,7 @@ pub fn render_overlay_frame(
             && st.cache_ptr == cache_ptr
             && st.mon_w == mon_w
             && st.mon_h == mon_h
+            && st.had_live_preview == state.is_live_preview
             && st.sentinel == sentinel_now
     });
 
@@ -251,15 +263,25 @@ pub fn render_overlay_frame(
             .sum();
         if total_px > 0 && dirty_px.saturating_mul(100) <= total_px.saturating_mul(65) {
             for &clip in &restore_rects {
-                blit_dimmed_with_reveal_subrect(
-                    &mut buf[..len],
-                    &cache.orig_argb[..len],
-                    mon_w,
-                    mon_h,
-                    clip,
-                    reveal_rect,
-                    active_shape_mask,
-                );
+                if state.is_live_preview {
+                    blit_live_mask_with_reveal_subrect(
+                        &mut buf[..len],
+                        mon_w,
+                        mon_h,
+                        clip,
+                        reveal_rect,
+                    );
+                } else {
+                    blit_dimmed_with_reveal_subrect(
+                        &mut buf[..len],
+                        &cache.orig_argb[..len],
+                        mon_w,
+                        mon_h,
+                        clip,
+                        reveal_rect,
+                        active_shape_mask,
+                    );
+                }
             }
             restored_for_gpu = restore_rects;
             did_incremental = true;
@@ -267,18 +289,24 @@ pub fn render_overlay_frame(
     }
 
     if !did_incremental {
-        // 多核单遍纯黑半透明暗幕 (50% 亮度, 零蓝偏) + 选区/异形蒙版/吸附窗原图无损揭示
-        blit_dimmed_with_reveal_parallel(
-            &mut buf[..len],
-            &cache.orig_argb[..len],
-            mon_w,
-            reveal_rect,
-            active_shape_mask,
-        );
+        if state.is_live_preview {
+            blit_live_mask_with_reveal_parallel(&mut buf[..len], mon_w, reveal_rect);
+        } else {
+            // 多核单遍纯黑半透明暗幕 (50% 亮度, 零蓝偏) + 选区/异形蒙版/吸附窗原图无损揭示
+            blit_dimmed_with_reveal_parallel(
+                &mut buf[..len],
+                &cache.orig_argb[..len],
+                mon_w,
+                reveal_rect,
+                active_shape_mask,
+            );
+        }
     }
 
-    // 对选区执行马赛克像素块下采样 -> 局部聚光高亮 -> 局部聚光放大镜
-    if let Some(sel) = state.selection {
+    // 对选区执行马赛克像素块下采样 -> 局部聚光高亮 -> 局部聚光放大镜 (仅冻结帧具备像素源)
+    if !state.is_live_preview
+        && let Some(sel) = state.selection
+    {
         let clamped_sel = sel.clamp_to_bounds(mon_w, mon_h);
         if clamped_sel.w > 0 && clamped_sel.h > 0 {
             for prim in state
@@ -424,7 +452,7 @@ pub fn render_overlay_frame(
     });
 
     let mag_focus = state.magnifier_focus.or(state.cursor_px);
-    let magnifier_box = if state.show_magnifier {
+    let magnifier_box = if state.show_magnifier && !state.is_live_preview {
         mag_focus.and_then(|c| {
             compute_magnifier_card(mon_w, mon_h, c, state.scale, state.magnifier_zoom_idx)
         })
@@ -717,7 +745,7 @@ pub fn render_overlay_frame(
     } else if let Some(sel) = state.selection {
         if let Some(bd_r) = live_backdrop_rect {
             // 背景美化预览开启时, 虚线框标记最终导出画布外框, 保持内部截图卡片圆角/异形与投影清晰无遮挡
-            draw_dashed_rect_direct(buf, mon_w, mon_h, bd_r, s);
+            draw_dashed_rect_direct(buf, mon_w, mon_h, bd_r, s, state.is_live_preview);
             let bpad = (4.0 * s).ceil() as i32;
             push_rect_border_strips(
                 &mut scratch.cur_overlay_rects,
@@ -730,7 +758,7 @@ pub fn render_overlay_frame(
         } else {
             match state.selection_shape {
                 SelectionShape::Rect | SelectionShape::Text(_) => {
-                    draw_dashed_rect_direct(buf, mon_w, mon_h, sel, s);
+                    draw_dashed_rect_direct(buf, mon_w, mon_h, sel, s, state.is_live_preview);
                     let bpad = (4.0 * s).ceil() as i32;
                     push_rect_border_strips(
                         &mut scratch.cur_overlay_rects,
@@ -941,7 +969,7 @@ pub fn render_overlay_frame(
     if state.show_crosshair
         && let Some(cursor) = state.cursor_px
     {
-        draw_crosshair_direct(buf, cursor, mon_w, mon_h, s);
+        draw_crosshair_direct(buf, cursor, mon_w, mon_h, s, state.is_live_preview);
         let ch_pad = (4.0 * s).ceil() as i32;
         let ch_span = u32::try_from(ch_pad * 2 + 1).unwrap_or(1);
         scratch.record_overlay_rect(
@@ -1200,6 +1228,7 @@ pub fn render_overlay_frame(
         slot.mon_w = mon_w;
         slot.mon_h = mon_h;
         slot.reveal_rect = reveal_rect;
+        slot.had_live_preview = state.is_live_preview;
         slot.had_nonrect_mask = has_nonrect_mask;
         slot.had_selection_effects = has_selection_effects;
         slot.overlay_rects = recorded_rects;
@@ -1214,6 +1243,7 @@ pub fn render_overlay_frame(
             mon_w,
             mon_h,
             reveal_rect,
+            had_live_preview: state.is_live_preview,
             had_nonrect_mask: has_nonrect_mask,
             had_selection_effects: has_selection_effects,
             overlay_rects: recorded_rects,

@@ -473,11 +473,12 @@ pub struct MetalSurface {
 }
 
 impl MetalSurface {
-    pub fn new(
+    pub fn new_with_opacity(
         window: &Window,
         width_px: u32,
         height_px: u32,
         scale_factor: f64,
+        opaque: bool,
     ) -> Result<Self, String> {
         autoreleasepool(|_| {
             let handle = window
@@ -497,7 +498,7 @@ impl MetalSurface {
             layer.setDevice(Some(&device));
             layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
             layer.setFramebufferOnly(false);
-            layer.setOpaque(true);
+            layer.setOpaque(opaque);
             layer.setDisplaySyncEnabled(true);
             layer.setMaximumDrawableCount(2);
             layer.setPresentsWithTransaction(true);
@@ -564,6 +565,16 @@ impl MetalSurface {
 
     pub fn update_scale(&mut self, scale_factor: f64) {
         self.layer.setContentsScale(scale_factor.clamp(1.0, 3.0));
+    }
+
+    pub fn set_opaque(&mut self, opaque: bool) {
+        autoreleasepool(|_| {
+            CATransaction::begin();
+            CATransaction::setDisableActions(true);
+            self.layer.setOpaque(opaque);
+            CATransaction::commit();
+        });
+        *self.dirty_tracker = DrawableDirtyTracker::new();
     }
 
     /// 以绘制回调动态产出的多矩形脏区批次上传至 `CAMetalLayer` 当前 `MTLTexture` (支持悬停十字准星/放大镜跳过 untouched 90% 像素).

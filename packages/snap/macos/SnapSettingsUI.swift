@@ -107,6 +107,10 @@ struct SettingsCopy: Codable, Equatable {
     var historyOpenBtn: String
 
     var secInteraction: String
+    var captureModeLabel: String
+    var captureModeDesc: String
+    var captureModeLive: String
+    var captureModeFreeze: String
     var hintLabel: String
     var hintDesc: String
     var shortcutsTitle: String
@@ -192,6 +196,7 @@ struct GeneralState: Codable, Equatable {
     var downscaleRetina2x: Bool
     var add1pxBorder: Bool
     var windowBackground: String // "transparent" | "with_wallpaper"
+    var captureMode: String // "live" | "freeze"
     var saveCaptureHistory: Bool
     var showHoverSettingsHint: Bool
     var warmStandby: Bool
@@ -961,6 +966,13 @@ private struct GeneralSettingsView: View {
         )
     }
 
+    private var captureModeBinding: Binding<String> {
+        Binding(
+            get: { store.snapshot.general.captureMode },
+            set: { store.send(SettingsActionPayload(type: "set_capture_mode", value: $0)) }
+        )
+    }
+
     private var warmStandbyBinding: Binding<Bool> {
         Binding(
             get: { store.snapshot.general.warmStandby },
@@ -1044,6 +1056,18 @@ private struct GeneralSettingsView: View {
             }
 
             Section(c.secInteraction) {
+                LabeledContent {
+                    Picker("", selection: captureModeBinding) {
+                        Text(c.captureModeLive).tag("live")
+                        Text(c.captureModeFreeze).tag("freeze")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 210)
+                } label: {
+                    SettingRowLabel(title: c.captureModeLabel, subtitle: c.captureModeDesc)
+                }
+
                 Toggle(isOn: hoverHintBinding) {
                     SettingRowLabel(title: c.hintLabel, subtitle: c.hintDesc)
                 }

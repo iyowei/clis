@@ -534,7 +534,11 @@ pub(super) fn draw_window_snap_highlight(
                 let fdx = (px as f32 + 0.5) - (cx as f32);
                 if fdx * fdx + fdy2 > fr2 {
                     let idx = row + (px as usize);
-                    if idx < buf.len() && idx < orig_argb.len() {
+                    if scratch.live_alpha_mode {
+                        if idx < buf.len() {
+                            buf[idx] = LIVE_DIM_PIXEL;
+                        }
+                    } else if idx < buf.len() && idx < orig_argb.len() {
                         buf[idx] = dim_pixel_argb(orig_argb[idx], 128);
                     }
                 }
@@ -547,11 +551,13 @@ pub(super) fn draw_window_snap_highlight(
     let glow_c = theme.window_snap_shadow;
     let core_c = theme.window_snap_border;
 
+    let live_alpha = scratch.live_alpha_mode;
+
     // 1. 纯中性黑白双层窗口边框直线段 (触屏边已做 3pt 同心内缩, 各角半径各自独立衔接)
     if stroke_x2 - stroke_x1 > sr_tl + sr_tr {
         let sx = stroke_x1 + sr_tl;
         let ex = stroke_x2 - sr_tr;
-        fill_argb_rect_blend(
+        fill_argb_rect_blend_mode(
             buf,
             mon_w,
             mon_h,
@@ -560,8 +566,9 @@ pub(super) fn draw_window_snap_highlight(
             ex,
             stroke_y1,
             glow_c,
+            live_alpha,
         );
-        fill_argb_rect_blend(
+        fill_argb_rect_blend_mode(
             buf,
             mon_w,
             mon_h,
@@ -570,12 +577,13 @@ pub(super) fn draw_window_snap_highlight(
             ex,
             stroke_y1 + core_w,
             core_c,
+            live_alpha,
         );
     }
     if stroke_x2 - stroke_x1 > sr_bl + sr_br {
         let sx = stroke_x1 + sr_bl;
         let ex = stroke_x2 - sr_br;
-        fill_argb_rect_blend(
+        fill_argb_rect_blend_mode(
             buf,
             mon_w,
             mon_h,
@@ -584,8 +592,9 @@ pub(super) fn draw_window_snap_highlight(
             ex,
             stroke_y2 + glow_w,
             glow_c,
+            live_alpha,
         );
-        fill_argb_rect_blend(
+        fill_argb_rect_blend_mode(
             buf,
             mon_w,
             mon_h,
@@ -594,12 +603,13 @@ pub(super) fn draw_window_snap_highlight(
             ex,
             stroke_y2,
             core_c,
+            live_alpha,
         );
     }
     if stroke_y2 - stroke_y1 > sr_tl + sr_bl {
         let sy = stroke_y1 + sr_tl;
         let ey = stroke_y2 - sr_bl;
-        fill_argb_rect_blend(
+        fill_argb_rect_blend_mode(
             buf,
             mon_w,
             mon_h,
@@ -608,8 +618,9 @@ pub(super) fn draw_window_snap_highlight(
             stroke_x1,
             ey,
             glow_c,
+            live_alpha,
         );
-        fill_argb_rect_blend(
+        fill_argb_rect_blend_mode(
             buf,
             mon_w,
             mon_h,
@@ -618,12 +629,13 @@ pub(super) fn draw_window_snap_highlight(
             stroke_x1 + core_w,
             ey,
             core_c,
+            live_alpha,
         );
     }
     if stroke_y2 - stroke_y1 > sr_tr + sr_br {
         let sy = stroke_y1 + sr_tr;
         let ey = stroke_y2 - sr_br;
-        fill_argb_rect_blend(
+        fill_argb_rect_blend_mode(
             buf,
             mon_w,
             mon_h,
@@ -632,8 +644,9 @@ pub(super) fn draw_window_snap_highlight(
             stroke_x2 + glow_w,
             ey,
             glow_c,
+            live_alpha,
         );
-        fill_argb_rect_blend(
+        fill_argb_rect_blend_mode(
             buf,
             mon_w,
             mon_h,
@@ -642,6 +655,7 @@ pub(super) fn draw_window_snap_highlight(
             stroke_x2,
             ey,
             core_c,
+            live_alpha,
         );
     }
 
@@ -785,6 +799,60 @@ pub(super) fn apply_frosted_backdrop(
     let x0 = clamped.x as usize;
     let y0 = clamped.y as usize;
     let stride = mon_w as usize;
+    if scratch.live_alpha_mode {
+        // 实时透视模式下缓冲中无底层视频像素, 跳过无意义模糊直接绘制抗锯齿高对比度半透明圆角背板
+        let rad = radius.min(rw as f32 * 0.5).min(rh as f32 * 0.5);
+        let ta = u32::from(tint[3].max(216));
+        let sr_pm = div255(u32::from(tint[0]) * ta);
+        let sg_pm = div255(u32::from(tint[1]) * ta);
+        let sb_pm = div255(u32::from(tint[2]) * ta);
+        let rw_f = rw as f32;
+        let rh_f = rh as f32;
+        for ry in 0..rh {
+            let dst_row = &mut buf[(y0 + ry) * stride + x0..(y0 + ry) * stride + x0 + rw];
+            let fy = ry as f32 + 0.5;
+            let dy = if fy < rad {
+                rad - fy
+            } else if fy > rh_f - rad {
+                fy - (rh_f - rad)
+            } else {
+                0.0
+            };
+            if dy == 0.0 || rad <= 0.5 {
+                for dst in dst_row.iter_mut() {
+                    *dst = blend_pixel_premul_alpha(*dst, ta, sr_pm, sg_pm, sb_pm);
+                }
+            } else {
+                let dy2 = dy * dy;
+                for (rx, dst) in dst_row.iter_mut().enumerate() {
+                    let fx = rx as f32 + 0.5;
+                    let dx = if fx < rad {
+                        rad - fx
+                    } else if fx > rw_f - rad {
+                        fx - (rw_f - rad)
+                    } else {
+                        0.0
+                    };
+                    if dx == 0.0 {
+                        *dst = blend_pixel_premul_alpha(*dst, ta, sr_pm, sg_pm, sb_pm);
+                        continue;
+                    }
+                    let dist = (dx * dx + dy2).sqrt() - rad;
+                    if dist <= -0.5 {
+                        *dst = blend_pixel_premul_alpha(*dst, ta, sr_pm, sg_pm, sb_pm);
+                    } else if dist < 0.5 {
+                        let cov = ((0.5 - dist).clamp(0.0, 1.0) * 255.0).round() as u32;
+                        let ea = div255(ta * cov);
+                        let er = div255(sr_pm * cov);
+                        let eg = div255(sg_pm * cov);
+                        let eb = div255(sb_pm * cov);
+                        *dst = blend_pixel_premul_alpha(*dst, ea, er, eg, eb);
+                    }
+                }
+            }
+        }
+        return;
+    }
     let need = rw * rh;
     let r = blur_radius.clamp(1, 16) as usize;
 

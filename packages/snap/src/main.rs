@@ -145,6 +145,7 @@ fn main() -> ExitCode {
             plugins: c.plugins.clone(),
             no_plugins: c.no_plugins,
             quick: c.quick,
+            capture_mode: c.capture_mode.map(|m| m.as_str().to_string()),
             locale: parsed.lang_override.map(|p| p.as_str().to_string()),
             output: c.output.as_ref().map(|p| p.display().to_string()),
             format: c.format.map(|f| f.as_str().to_string()),
@@ -1116,6 +1117,9 @@ fn run_capture(args: CaptureArgs, locale: Locale, lang_override: Option<LangPref
     }
     if args.quick {
         session.quick_mode = true;
+    }
+    if let Some(mode) = args.capture_mode {
+        session.capture_mode = mode;
     }
 
     let source = InteractiveSessionSource {
