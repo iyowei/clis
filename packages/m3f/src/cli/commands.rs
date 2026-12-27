@@ -1283,7 +1283,18 @@ fn resolve_policy_for_audit(
                 json_mode,
             )
         })?;
-        let prof = package_audit_profile(pkg).unwrap_or(AuditProfile::Production);
+        let prof = package_audit_profile(pkg).map_err(|e| {
+            CliError::invalid_arg(
+                lang.pick(
+                    &format!("解析包档位 {pkg} 失败: {e}"),
+                    &format!(
+                        "failed to resolve package profile '{pkg}': {}",
+                        localize_message(&e, Lang::En)
+                    ),
+                ),
+                json_mode,
+            )
+        })?;
         return Ok((pol, prof.as_str().to_ascii_uppercase()));
     }
     if let Some(ref p) = args.profile {
@@ -1803,10 +1814,38 @@ fn run_audit_single(
     let mut rt_only_report: Option<Value> = None;
     if args.with_cli && rep.exit_code != 3 {
         let stage2_ambient = resolve_prod_ambient();
-        let mut pol = if preflight_track == "repo_production" {
-            make_bambu_audit_policy(AuditProfile::Production)
+        let (mut pol, prof_label) = if preflight_track == "repo_production" {
+            let pkg_key = args.package.as_deref().or_else(|| {
+                args.package_dir
+                    .as_deref()
+                    .and_then(|d| d.file_name())
+                    .and_then(|n| n.to_str())
+            });
+            if let Some(pk) = pkg_key {
+                let p = match make_package_audit_policy(pk, args.roundtrip.then_some(true)) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return err_for_lang("INVALID_ARG", &e, 2, lang, json_mode);
+                    }
+                };
+                let prof = match package_audit_profile(pk) {
+                    Ok(v) => v.as_str().to_ascii_uppercase(),
+                    Err(e) => {
+                        return err_for_lang("INVALID_ARG", &e, 2, lang, json_mode);
+                    }
+                };
+                (p, prof)
+            } else {
+                (
+                    make_bambu_audit_policy(AuditProfile::Production),
+                    AuditProfile::Production.as_str().to_ascii_uppercase(),
+                )
+            }
         } else {
-            make_universal_preflight_policy(false, false, false, args.roundtrip)
+            (
+                make_universal_preflight_policy(false, false, false, args.roundtrip),
+                "UNIVERSAL".to_string(),
+            )
         };
         if args.roundtrip {
             pol.verify_config_roundtrip = true;
@@ -1830,7 +1869,7 @@ fn run_audit_single(
             }
         };
         if let Some(ref out_receipt) = args.write_receipt
-            && let Err(e) = write_slice_audit_receipt(&full, file, out_receipt, &pol, "PRODUCTION")
+            && let Err(e) = write_slice_audit_receipt(&full, file, out_receipt, &pol, &prof_label)
         {
             return err_for_lang("RECEIPT_WRITE_ERROR", &e, 1, lang, json_mode);
         }
