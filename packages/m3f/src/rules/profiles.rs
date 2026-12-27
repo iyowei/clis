@@ -719,6 +719,7 @@ pub fn package_audit_policy_names() -> &'static [&'static str] {
         "cr2032-battery-case",
         "gridfinity-screw-box",
         "jet-blower-mods",
+        "mbp16-proled-case",
         "motorized-turntable",
         "pencil-case",
         "racing-seat-phone-stand",
@@ -741,6 +742,7 @@ pub fn package_audit_profile(package: &str) -> Result<AuditProfile, String> {
         | "cr2032-battery-case"
         | "gridfinity-screw-box"
         | "jet-blower-mods"
+        | "mbp16-proled-case"
         | "racing-seat-phone-stand" => Ok(AuditProfile::PrecisionCf),
         other => Err(format!(
             "未登记 3MF 审计策略的包 {other:?}, 已登记: {:?}",
@@ -820,6 +822,12 @@ pub fn make_package_audit_policy(
         "jet-blower-mods" => {
             let mut p = make_bambu_audit_policy(AuditProfile::PrecisionCf);
             p.max_outer_wall_q_ratio = Some(2.15);
+            (AuditProfile::PrecisionCf, p)
+        }
+        "mbp16-proled-case" => {
+            let mut p = make_bambu_audit_policy(AuditProfile::PrecisionCf);
+            p.enforce_stock_filaments = true;
+            p.forbid_brim = false;
             (AuditProfile::PrecisionCf, p)
         }
         "motorized-turntable" => (

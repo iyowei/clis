@@ -1,5 +1,5 @@
 //! Regression guards for SRF-01 circular-rim gating, OHC-GC-01 motion-flushed
-//! fan counting, and VLH-SMOOTH-01/03 diagnostic messages.
+//! fan counting, VLH-SMOOTH-01/03 diagnostic messages, and mbp16-proled-case registry.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,10 @@ use flate2::write::DeflateEncoder;
 use m3f::archive::zip::{ZipArchive, ZipReadLimits};
 use m3f::gcode::analyze::{AnalyzeGcodeInput, analyze_gcode_text};
 use m3f::rules::bambu_audit::audit_bambu_3mf_static_bytes;
-use m3f::rules::profiles::{BambuAuditPolicy, make_package_audit_policy};
+use m3f::rules::profiles::{
+    AuditProfile, BambuAuditPolicy, make_package_audit_policy, package_audit_policy_names,
+    package_audit_profile,
+};
 
 fn solidware_root() -> PathBuf {
     if let Ok(env_p) = std::env::var("M3F_SOLIDWARE_ROOT") {
@@ -102,6 +105,20 @@ fn build_zip_bytes(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     out.extend_from_slice(&cd_offset.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out
+}
+
+#[test]
+fn mbp16_proled_case_registered_and_unknown_pkg_rejected() {
+    assert!(package_audit_policy_names().contains(&"mbp16-proled-case"));
+    assert_eq!(
+        package_audit_profile("mbp16-proled-case").unwrap(),
+        AuditProfile::PrecisionCf
+    );
+    let pol = make_package_audit_policy("mbp16-proled-case", None).unwrap();
+    assert!(pol.enforce_stock_filaments);
+    assert!(!pol.forbid_brim);
+    assert!(package_audit_profile("nonexistent-pkg-xyz").is_err());
+    assert!(make_package_audit_policy("nonexistent-pkg-xyz", None).is_err());
 }
 
 #[test]
