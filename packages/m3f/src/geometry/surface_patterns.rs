@@ -189,6 +189,172 @@ pub struct TopSurfacePatternCarrierAuditReport {
     pub provisional_pending_s7_physical: bool,
 }
 
+/// Closed-form recommendation when a multi-wall axisymmetric annular shoulder (e.g., threaded
+/// dial nut or collar) leaves a tiny crescent/ring sliver (`<= 3 * w_top`) between inner and outer
+/// wall stacks due to wall-loop rounding or helical thread crest/root radius variation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnnulusWallClosureAdvice {
+    pub shoulder_z_mm: f64,
+    pub r_in_min_mm: f64,
+    pub r_in_max_mm: f64,
+    pub r_out_mm: f64,
+    pub bore_radial_spread_mm: f64,
+    pub w_wall_min_mm: f64,
+    pub w_wall_max_mm: f64,
+    pub current_wall_loops: usize,
+    pub effective_inner_wall_width_mm: f64,
+    pub effective_outer_wall_width_mm: f64,
+    pub effective_layer_height_mm: f64,
+    pub leftover_sliver_mm: f64,
+    pub recommended_wall_loops: usize,
+}
+
+/// Detect whether `current_wall_loops` nearly closes a 360° hollow annular shoulder right below
+/// `z_shoulder_mm`, leaving only a thin sliver/crescent (`0.05 < leftover_max <= 3 * w_top_mm`).
+/// Slices the mesh just beneath the shoulder so eccentric/helical thread crests and roots are
+/// measured accurately. Returns `None` when the shoulder is open/non-annular, has a genuinely wide
+/// top surface, or is already fully closed by existing walls.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_annulus_wall_closure_loops(
+    verts: &[[f64; 3]],
+    faces: &[[u32; 3]],
+    z_shoulder_mm: f64,
+    r_out_shoulder_mm: f64,
+    current_wall_loops: usize,
+    w_outer_wall_mm: f64,
+    w_inner_wall_mm: f64,
+    layer_height_mm: f64,
+    w_top_mm: f64,
+) -> Option<AnnulusWallClosureAdvice> {
+    if current_wall_loops < 6
+        || !z_shoulder_mm.is_finite()
+        || !r_out_shoulder_mm.is_finite()
+        || r_out_shoulder_mm <= 2.0
+        || w_outer_wall_mm <= 0.05
+        || w_inner_wall_mm <= 0.05
+        || layer_height_mm <= 0.02
+        || w_top_mm <= 0.05
+    {
+        return None;
+    }
+
+    let z_probe = z_shoulder_mm - 0.5 * layer_height_mm;
+    let mut pts: Vec<[f64; 2]> = Vec::new();
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for &[i0, i1, i2] in faces {
+        let vs = [verts[i0 as usize], verts[i1 as usize], verts[i2 as usize]];
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let za = vs[a][2];
+            let zb = vs[b][2];
+            if (za <= z_probe && zb > z_probe) || (zb <= z_probe && za > z_probe) {
+                let t = (z_probe - za) / (zb - za);
+                let x = vs[a][0] + t * (vs[b][0] - vs[a][0]);
+                let y = vs[a][1] + t * (vs[b][1] - vs[a][1]);
+                if x.is_finite() && y.is_finite() {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                    pts.push([x, y]);
+                }
+            }
+        }
+    }
+    if pts.len() < 16 {
+        return None;
+    }
+    // Use outer bounding-box center so a single-start thread helix does not bias the bore center.
+    let cx = 0.5 * (min_x + max_x);
+    let cy = 0.5 * (min_y + max_y);
+
+    const N_SECTORS: usize = 24;
+    let mut sec_r_in = [f64::INFINITY; N_SECTORS];
+    let mut sec_seen = [false; N_SECTORS];
+    for &[x, y] in &pts {
+        let dx = x - cx;
+        let dy = y - cy;
+        let r = dx.hypot(dy);
+        if !r.is_finite() || r <= 0.05 {
+            continue;
+        }
+        let ang = dy.atan2(dx).rem_euclid(std::f64::consts::TAU);
+        let idx = (((ang / std::f64::consts::TAU) * (N_SECTORS as f64)).floor() as usize)
+            .min(N_SECTORS - 1);
+        sec_seen[idx] = true;
+        if r < sec_r_in[idx] {
+            sec_r_in[idx] = r;
+        }
+    }
+    let seen_cnt = sec_seen.iter().filter(|&&b| b).count();
+    if seen_cnt < N_SECTORS - 2 {
+        return None;
+    }
+
+    let mut r_in_min = f64::INFINITY;
+    let mut r_in_max = 0.0_f64;
+    for i in 0..N_SECTORS {
+        if sec_seen[i] {
+            r_in_min = r_in_min.min(sec_r_in[i]);
+            r_in_max = r_in_max.max(sec_r_in[i]);
+        }
+    }
+    if !r_in_min.is_finite()
+        || r_in_min <= 0.5
+        || r_in_max >= r_out_shoulder_mm - 0.5
+        || (r_in_max - r_in_min) > 0.25 * r_out_shoulder_mm
+    {
+        return None;
+    }
+
+    let bore_spread = (r_in_max - r_in_min).max(0.0);
+    let w_wall_max = r_out_shoulder_mm - r_in_min;
+    let w_wall_min = r_out_shoulder_mm - r_in_max;
+    let s_iw = line_spacing_mm(w_inner_wall_mm, layer_height_mm);
+    if s_iw <= 0.05 {
+        return None;
+    }
+    let t_cur = w_outer_wall_mm + ((current_wall_loops.saturating_sub(1)) as f64) * s_iw;
+    let leftover_max = (w_wall_max - 2.0 * t_cur).max(0.0);
+    let leftover_min = (w_wall_min - 2.0 * t_cur).max(0.0);
+
+    if leftover_max <= 0.05
+        || leftover_max > 3.0 * w_top_mm + 1e-9
+        || leftover_min > 1.2 * w_top_mm + 1e-9
+    {
+        return None;
+    }
+
+    let half_span = 0.5 * w_wall_max;
+    let n_exact = if half_span <= w_outer_wall_mm {
+        1
+    } else {
+        (((half_span - w_outer_wall_mm) / s_iw).ceil() as usize).saturating_add(1)
+    };
+    let thread_margin = usize::from(bore_spread > 0.15);
+    let n_rec = (n_exact + thread_margin)
+        .max(current_wall_loops + 1)
+        .min(current_wall_loops + 4);
+
+    Some(AnnulusWallClosureAdvice {
+        shoulder_z_mm: round_n(z_shoulder_mm, 2),
+        r_in_min_mm: round_n(r_in_min, 3),
+        r_in_max_mm: round_n(r_in_max, 3),
+        r_out_mm: round_n(r_out_shoulder_mm, 3),
+        bore_radial_spread_mm: round_n(bore_spread, 3),
+        w_wall_min_mm: round_n(w_wall_min, 3),
+        w_wall_max_mm: round_n(w_wall_max, 3),
+        current_wall_loops,
+        effective_inner_wall_width_mm: round_n(w_inner_wall_mm, 3),
+        effective_outer_wall_width_mm: round_n(w_outer_wall_mm, 3),
+        effective_layer_height_mm: round_n(layer_height_mm, 3),
+        leftover_sliver_mm: round_n(leftover_max, 3),
+        recommended_wall_loops: n_rec,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn solve_top_surface_pattern_budget(
     is_annulus: bool,
@@ -747,7 +913,7 @@ pub fn audit_top_surface_pattern_carriers_with_opts(
     require_concentric_on_narrow_ring: bool,
 ) -> TopSurfacePatternCarrierAuditReport {
     let mut failures = Vec::new();
-    let warnings = Vec::new();
+    let mut warnings = Vec::new();
     let mut object_patterns_by_id = BTreeMap::new();
     let mut object_names_by_id = BTreeMap::new();
     let mut lcr_hits = Vec::new();
@@ -1087,6 +1253,100 @@ pub fn audit_top_surface_pattern_carriers_with_opts(
                 failures.push(format!(
                     "TSP-04: plate={plate_id} object_id={oid} ({oname:?}) 顶/底面墙圈策略失配: 底面按 wall_loops={n_wall} 打满同心连续墙 (only_one_wall_first_layer=0), 但顶面被 top_one_wall_type='topmost' 强制削为单墙! 开口C环/多墙同心环请在对象级同时设置 top_surface_pattern='concentric' 与 top_one_wall_type='not apply'"
                 ));
+            }
+
+            // TSP-05: Near-closure crescent sliver advisory on multi-wall annular shoulders (e.g.
+            // eccentric/helical threaded collars where LCR narrows wall widths).
+            if n_wall >= 6
+                && budget.is_annulus
+                && let Some(mesh) = ctx.object_world_meshes.get(&oid)
+                && let Ok(topo) = analyze_top_surface_regions_core(
+                    &mesh.verts,
+                    &mesh.tris,
+                    z_tol_mm,
+                    base_w_top,
+                    min_region_area_mm2,
+                )
+            {
+                let z_min_obj = mesh
+                    .verts
+                    .iter()
+                    .map(|v| v[2])
+                    .fold(f64::INFINITY, f64::min);
+                let lcr_ranges_for_obj =
+                    ctx.model_settings
+                        .ms_idx_to_oid
+                        .iter()
+                        .find_map(|(&idx, &mapped_oid)| {
+                            (mapped_oid == oid)
+                                .then(|| ctx.layer_config_ranges.get(&idx))
+                                .flatten()
+                        });
+                let obj_w_ow = ometa
+                    .and_then(|m| m.get("outer_wall_line_width"))
+                    .map(|s| parse_cfg_float_str(s, base_w_ow))
+                    .unwrap_or(base_w_ow);
+                let obj_lh = ometa
+                    .and_then(|m| m.get("layer_height"))
+                    .map(|s| parse_cfg_float_str(s, base_lh))
+                    .unwrap_or(base_lh);
+                let obj_w_top = ometa
+                    .and_then(|m| m.get("top_surface_line_width"))
+                    .map(|s| parse_cfg_float_str(s, base_w_top))
+                    .unwrap_or(base_w_top);
+
+                let mut best_adv: Option<AnnulusWallClosureAdvice> = None;
+                for reg in topo.regions.iter().filter(|r| r.is_annulus) {
+                    let z_local = (reg.z_mm - z_min_obj).max(0.0);
+                    let mut eff_ow = obj_w_ow;
+                    let mut eff_iw = w_iw;
+                    let mut eff_lh = obj_lh;
+                    if let Some(ranges) = lcr_ranges_for_obj {
+                        for rng in ranges {
+                            if z_local >= rng.min_z - 1e-4 && z_local <= rng.max_z + 1e-4 {
+                                if let Some(v) = rng.options.get("outer_wall_line_width") {
+                                    eff_ow = parse_cfg_float_str(v, eff_ow);
+                                }
+                                if let Some(v) = rng.options.get("inner_wall_line_width") {
+                                    eff_iw = parse_cfg_float_str(v, eff_iw);
+                                }
+                                if let Some(v) = rng.options.get("layer_height") {
+                                    eff_lh = parse_cfg_float_str(v, eff_lh);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(adv) = solve_annulus_wall_closure_loops(
+                        &mesh.verts,
+                        &mesh.tris,
+                        reg.z_mm,
+                        reg.outer_radius_mm,
+                        n_wall,
+                        eff_ow,
+                        eff_iw,
+                        eff_lh,
+                        obj_w_top,
+                    ) {
+                        let replace = best_adv
+                            .as_ref()
+                            .is_none_or(|b| adv.recommended_wall_loops > b.recommended_wall_loops);
+                        if replace {
+                            best_adv = Some(adv);
+                        }
+                    }
+                }
+                if let Some(adv) = best_adv {
+                    warnings.push(format!(
+                        "TSP-05: plate={plate_id} object_id={oid} ({oname:?}) Z={:.2}mm 同心环肩存在临界合拢窄缝 (最厚壁={:.2}mm, 孔径波动={:.2}mm, 当前 wall_loops={n_wall} @ 内墙宽 {:.2}mm/层高 {:.2}mm 仍余 {:.2}mm 弯月细缝) — 建议将对象级 wall_loops 提至 {} 以彻底吞没月牙顶面补丁与多余起停",
+                        (adv.shoulder_z_mm - z_min_obj).max(0.0),
+                        adv.w_wall_max_mm,
+                        adv.bore_radial_spread_mm,
+                        adv.effective_inner_wall_width_mm,
+                        adv.effective_layer_height_mm,
+                        adv.leftover_sliver_mm,
+                        adv.recommended_wall_loops
+                    ));
+                }
             }
         }
     }
@@ -2354,5 +2614,51 @@ mod split_ring_surface_tests {
         .expect("wide annulus budget");
         assert_eq!(rep.region_class, REGION_CLASS_M1);
         assert_eq!(rep.recommended_pattern, "monotonic");
+    }
+
+    #[test]
+    fn annulus_wall_closure_detects_two_start_thread_crescent_and_stops_when_closed() {
+        let n_seg = 128usize;
+        let mut verts = Vec::with_capacity(n_seg * 4);
+        let mut tris = Vec::with_capacity(n_seg * 4);
+        for &z in &[10.0_f64, 10.65_f64] {
+            for i in 0..n_seg {
+                let a = (2.0 * std::f64::consts::PI) * (i as f64 / n_seg as f64);
+                let r_in = 5.75 + 0.30 * (2.0 * a).cos();
+                verts.push([r_in * a.cos(), r_in * a.sin(), z]);
+                verts.push([12.72 * a.cos(), 12.72 * a.sin(), z]);
+            }
+        }
+        let top_off = (n_seg * 2) as u32;
+        for i in 0..n_seg {
+            let nxt = (i + 1) % n_seg;
+            let bi0 = (2 * i) as u32;
+            let bo0 = (2 * i + 1) as u32;
+            let bi1 = (2 * nxt) as u32;
+            let bo1 = (2 * nxt + 1) as u32;
+            let ti0 = top_off + bi0;
+            let to0 = top_off + bo0;
+            let ti1 = top_off + bi1;
+            let to1 = top_off + bo1;
+            tris.push([bi0, ti1, ti0]);
+            tris.push([bi0, bi1, ti1]);
+            tris.push([bo0, to0, to1]);
+            tris.push([bo0, to1, bo1]);
+        }
+
+        let adv = solve_annulus_wall_closure_loops(
+            &verts, &tris, 10.65, 12.72, 10, 0.38, 0.36, 0.12, 0.42,
+        )
+        .expect("should detect near-closure crescent sliver");
+        assert!(adv.bore_radial_spread_mm >= 0.55);
+        assert!(adv.leftover_sliver_mm >= 0.40);
+        assert_eq!(adv.recommended_wall_loops, 12);
+
+        assert!(
+            solve_annulus_wall_closure_loops(
+                &verts, &tris, 10.65, 12.72, 12, 0.38, 0.36, 0.12, 0.42,
+            )
+            .is_none()
+        );
     }
 }

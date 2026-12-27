@@ -1920,6 +1920,7 @@ pub fn audit_3mf_preflight(
 
     let mut st_warnings = st_rep.ambient_warnings.clone();
     st_warnings.extend(st_rep.speed_asymmetry_warnings.iter().cloned());
+    st_warnings.extend(st_rep.surface_warnings.iter().cloned());
     all_failures.extend(st_rep.failures.iter().cloned());
     all_warnings.extend(st_warnings.iter().cloned());
     if let Some(ref pr) = pano_rep {

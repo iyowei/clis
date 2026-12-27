@@ -417,6 +417,9 @@ pub fn english_gate_family_summary(code: &str) -> Option<&'static str> {
         "TSP-04" => Some(
             "Multi-wall concentric ring requires object-level top_one_wall_type=\"not apply\" so top walls match seamless concentric bottom walls",
         ),
+        "TSP-05" => Some(
+            "Multi-wall annular shoulder leaves a near-closure crescent sliver (often from helical/multi-start thread bore variation); increase object-level wall_loops to close it cleanly",
+        ),
         "SRF-GC-01" => Some(
             "Stage-2 top surface shattered into short high-angle monotonic zigzags; set object-level top_surface_pattern=\"concentric\" and top_one_wall_type=\"not apply\"",
         ),

@@ -20,7 +20,8 @@ use crate::geometry::mesh_topology::{
     analyze_bottom_surface_regions_core, analyze_top_surface_regions_core,
 };
 use crate::geometry::surface_patterns::{
-    solve_bottom_surface_pattern_budget, solve_top_surface_pattern_for_mesh,
+    solve_annulus_wall_closure_loops, solve_bottom_surface_pattern_budget,
+    solve_top_surface_pattern_for_mesh,
 };
 use crate::hardware::{
     ResolvedHardware, evaluate_hardware_material_compatibility, find_hotend, find_plate,
@@ -1395,6 +1396,82 @@ pub fn analyze_and_plan_build(
                             vrep.smoothed_max_step_ratio
                         ));
                     }
+                }
+            }
+
+            // Auto-bump wall_loops on multi-wall annular shoulders (e.g. threaded dial nuts/collars)
+            // when current loops (at effective LCR/VLH widths) leave a narrow crescent sliver <= 3 * w_top.
+            if wall_loops >= 6
+                && let Some(ref topo) = top_topo
+            {
+                let base_w_top = (noz * 1.05).clamp(0.38, 0.60);
+                let mut best_closure: Option<
+                    crate::geometry::surface_patterns::AnnulusWallClosureAdvice,
+                > = None;
+                for reg in topo.regions.iter().filter(|r| r.is_annulus) {
+                    let mut eff_ow = spd_p.outer_wall_line_width_mm;
+                    let mut eff_iw = buildup_rep.recommended_inner_wall_line_width_mm;
+                    let mut eff_lh = lh;
+                    for rng in &merged_custom_ranges {
+                        if reg.z_mm >= rng.min_z - 1e-4 && reg.z_mm <= rng.max_z + 1e-4 {
+                            if let Some(v) = rng
+                                .options
+                                .get("outer_wall_line_width")
+                                .and_then(|s| s.trim().parse::<f64>().ok())
+                            {
+                                eff_ow = v;
+                            }
+                            if let Some(v) = rng
+                                .options
+                                .get("inner_wall_line_width")
+                                .and_then(|s| s.trim().parse::<f64>().ok())
+                            {
+                                eff_iw = v;
+                            }
+                            if let Some(v) = rng
+                                .options
+                                .get("layer_height")
+                                .and_then(|s| s.trim().parse::<f64>().ok())
+                            {
+                                eff_lh = v;
+                            }
+                        }
+                    }
+                    if let Some(adv) = solve_annulus_wall_closure_loops(
+                        &bed_mesh.verts,
+                        &bed_mesh.tris,
+                        reg.z_mm,
+                        reg.outer_radius_mm,
+                        wall_loops,
+                        eff_ow,
+                        eff_iw,
+                        eff_lh,
+                        base_w_top,
+                    ) {
+                        let replace = best_closure
+                            .as_ref()
+                            .is_none_or(|b| adv.recommended_wall_loops > b.recommended_wall_loops);
+                        if replace {
+                            best_closure = Some(adv);
+                        }
+                    }
+                }
+                if let Some(adv) = best_closure {
+                    extra_meta.insert("wall_loops".into(), adv.recommended_wall_loops.to_string());
+                    if !extra_meta.contains_key("top_surface_pattern") {
+                        extra_meta.insert("top_surface_pattern".into(), "concentric".into());
+                    }
+                    if !extra_meta.contains_key("top_one_wall_type") {
+                        extra_meta.insert("top_one_wall_type".into(), "not apply".into());
+                    }
+                    advisories.push(format!(
+                        "auto-bumped wall_loops {} -> {} to close {:.2} mm annular shoulder sliver at Z={:.2} mm (bore spread {:.2} mm)",
+                        adv.current_wall_loops,
+                        adv.recommended_wall_loops,
+                        adv.leftover_sliver_mm,
+                        adv.shoulder_z_mm,
+                        adv.bore_radial_spread_mm
+                    ));
                 }
             }
 

@@ -238,6 +238,8 @@ pub struct BambuStaticAuditReport {
     pub min_dlm_sf: Option<f64>,
     pub min_ila_ratio: Option<f64>,
     pub top_surface_pattern_passed: bool,
+    #[serde(default)]
+    pub surface_warnings: Vec<String>,
 }
 
 pub fn default_bambu_system_filaments_dir() -> Option<PathBuf> {
@@ -1204,6 +1206,7 @@ pub fn audit_bambu_3mf_static_bytes(
                 min_dlm_sf: None,
                 min_ila_ratio: None,
                 top_surface_pattern_passed: true,
+                surface_warnings: Vec::new(),
             });
         }
     };
@@ -8125,10 +8128,16 @@ pub fn audit_bambu_3mf_static_bytes(
     }
 
     // Track-1 TSP + BSP + IRN sync & Exhaustive Per-Plate × Per-Object × Per-Part Audit Matrix (ENUM-01 / ENUM-02)
+    let mut surface_warnings: Vec<String> = Vec::new();
     if let Some(ref tsp_t1) = tsp_opt {
         for tf in &tsp_t1.failures {
             if !failures.contains(tf) {
                 failures.push(tf.clone());
+            }
+        }
+        for tw in &tsp_t1.warnings {
+            if !surface_warnings.contains(tw) {
+                surface_warnings.push(tw.clone());
             }
         }
     }
@@ -9291,6 +9300,7 @@ pub fn audit_bambu_3mf_static_bytes(
         min_dlm_sf: six_rep.min_dlm_sf,
         min_ila_ratio: six_rep.min_ila_ratio,
         top_surface_pattern_passed: six_rep.top_surface_pattern_passed,
+        surface_warnings,
     })
 }
 

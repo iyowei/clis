@@ -372,6 +372,13 @@ const FIX_RULES: &[(&str, &str, &str, &str, bool)] = &[
         true,
     ),
     (
+        "TSP-05",
+        "wall_loops (object level)",
+        "存在双头/偏心螺纹或临界合拢窄缝的同心环肩对象, 按建议值提高对象级 wall_loops 彻底吞没月牙细缝与多余起停",
+        "消除临界壁厚残留的弯月形顶面补丁与收尖空隙",
+        true,
+    ),
+    (
         "SRF-GC-01",
         "top_surface_pattern / top_one_wall_type (object level)",
         "窄环/墙圈收窄顶面在 <object> 级设置 top_surface_pattern='concentric' 与 top_one_wall_type='not apply', 消除 monotonic 45° 锯齿碎线",
