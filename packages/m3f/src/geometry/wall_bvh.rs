@@ -211,23 +211,22 @@ impl MeshBvh {
             if rd[0].abs() > 1e-12 {
                 1.0 / rd[0]
             } else {
-                1e12
+                1e12_f64.copysign(rd[0])
             },
             if rd[1].abs() > 1e-12 {
                 1.0 / rd[1]
             } else {
-                1e12
+                1e12_f64.copysign(rd[1])
             },
             if rd[2].abs() > 1e-12 {
                 1.0 / rd[2]
             } else {
-                1e12
+                1e12_f64.copysign(rd[2])
             },
         ];
         let mut best_t = f64::INFINITY;
         let mut best_dot = 0.0_f64;
-        let mut stack = [(0u32, 0.0_f64); 96];
-        let mut sp = 0usize;
+        let mut stack: Vec<(u32, f64)> = Vec::with_capacity(64);
 
         if let Some(t_root) = ray_aabb_slab(
             ro,
@@ -236,13 +235,10 @@ impl MeshBvh {
             self.nodes[self.root as usize].bmax,
             best_t,
         ) {
-            stack[sp] = (self.root, t_root);
-            sp += 1;
+            stack.push((self.root, t_root));
         }
 
-        while sp > 0 {
-            sp -= 1;
-            let (nid, t_box) = stack[sp];
+        while let Some((nid, t_box)) = stack.pop() {
             if t_box > best_t + 1e-5 {
                 continue;
             }
@@ -297,29 +293,15 @@ impl MeshBvh {
                 match (hl, hr) {
                     (Some(tl), Some(tr)) => {
                         if tl <= tr {
-                            if sp + 2 <= stack.len() {
-                                stack[sp] = (r_id, tr);
-                                stack[sp + 1] = (l_id, tl);
-                                sp += 2;
-                            }
-                        } else if sp + 2 <= stack.len() {
-                            stack[sp] = (l_id, tl);
-                            stack[sp + 1] = (r_id, tr);
-                            sp += 2;
+                            stack.push((r_id, tr));
+                            stack.push((l_id, tl));
+                        } else {
+                            stack.push((l_id, tl));
+                            stack.push((r_id, tr));
                         }
                     }
-                    (Some(tl), None) => {
-                        if sp < stack.len() {
-                            stack[sp] = (l_id, tl);
-                            sp += 1;
-                        }
-                    }
-                    (None, Some(tr)) => {
-                        if sp < stack.len() {
-                            stack[sp] = (r_id, tr);
-                            sp += 1;
-                        }
-                    }
+                    (Some(tl), None) => stack.push((l_id, tl)),
+                    (None, Some(tr)) => stack.push((r_id, tr)),
                     (None, None) => {}
                 }
             }
@@ -401,23 +383,22 @@ pub fn wall_thickness_3d_bvh_core(
                 if rd[0].abs() > 1e-12 {
                     1.0 / rd[0]
                 } else {
-                    1e12
+                    1e12_f64.copysign(rd[0])
                 },
                 if rd[1].abs() > 1e-12 {
                     1.0 / rd[1]
                 } else {
-                    1e12
+                    1e12_f64.copysign(rd[1])
                 },
                 if rd[2].abs() > 1e-12 {
                     1.0 / rd[2]
                 } else {
-                    1e12
+                    1e12_f64.copysign(rd[2])
                 },
             ];
 
             let mut best_t = f64::INFINITY;
-            let mut stack = [(0u32, 0.0_f64); 96];
-            let mut sp = 0usize;
+            let mut stack: Vec<(u32, f64)> = Vec::with_capacity(64);
 
             if let Some(t_root) = ray_aabb_slab(
                 ro,
@@ -426,13 +407,10 @@ pub fn wall_thickness_3d_bvh_core(
                 nodes[root as usize].bmax,
                 best_t,
             ) {
-                stack[sp] = (root, t_root);
-                sp += 1;
+                stack.push((root, t_root));
             }
 
-            while sp > 0 {
-                sp -= 1;
-                let (nid, t_box) = stack[sp];
+            while let Some((nid, t_box)) = stack.pop() {
                 if t_box > best_t + 1e-5 {
                     continue;
                 }
@@ -485,29 +463,15 @@ pub fn wall_thickness_3d_bvh_core(
                     match (hl, hr) {
                         (Some(tl), Some(tr)) => {
                             if tl <= tr {
-                                if sp + 2 <= stack.len() {
-                                    stack[sp] = (r_id, tr);
-                                    stack[sp + 1] = (l_id, tl);
-                                    sp += 2;
-                                }
-                            } else if sp + 2 <= stack.len() {
-                                stack[sp] = (l_id, tl);
-                                stack[sp + 1] = (r_id, tr);
-                                sp += 2;
+                                stack.push((r_id, tr));
+                                stack.push((l_id, tl));
+                            } else {
+                                stack.push((l_id, tl));
+                                stack.push((r_id, tr));
                             }
                         }
-                        (Some(tl), None) => {
-                            if sp < stack.len() {
-                                stack[sp] = (l_id, tl);
-                                sp += 1;
-                            }
-                        }
-                        (None, Some(tr)) => {
-                            if sp < stack.len() {
-                                stack[sp] = (r_id, tr);
-                                sp += 1;
-                            }
-                        }
+                        (Some(tl), None) => stack.push((l_id, tl)),
+                        (None, Some(tr)) => stack.push((r_id, tr)),
                         (None, None) => {}
                     }
                 }
