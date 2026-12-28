@@ -245,7 +245,14 @@ pub fn solve_annulus_wall_closure_loops(
     let mut min_y = f64::INFINITY;
     let mut max_y = f64::NEG_INFINITY;
     for &[i0, i1, i2] in faces {
-        let vs = [verts[i0 as usize], verts[i1 as usize], verts[i2 as usize]];
+        let (Some(&p0), Some(&p1), Some(&p2)) = (
+            verts.get(i0 as usize),
+            verts.get(i1 as usize),
+            verts.get(i2 as usize),
+        ) else {
+            continue;
+        };
+        let vs = [p0, p1, p2];
         for (a, b) in [(0, 1), (1, 2), (2, 0)] {
             let za = vs[a][2];
             let zb = vs[b][2];
