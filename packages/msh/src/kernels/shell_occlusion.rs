@@ -74,7 +74,8 @@ fn build_bvh_recursive(
         return node_idx;
     }
     let mid = start + count / 2;
-    tris[start..end].sort_by(|a, b| a.cent[axis].total_cmp(&b.cent[axis]));
+    tris[start..end]
+        .select_nth_unstable_by(mid - start, |a, b| a.cent[axis].total_cmp(&b.cent[axis]));
     let left = build_bvh_recursive(tris, start, mid, nodes);
     let right = build_bvh_recursive(tris, mid, end, nodes);
     nodes[node_idx as usize].left = left;
@@ -136,17 +137,17 @@ fn first_hit_t(ro: [f64; 3], rd: [f64; 3], tris: &[Tri], nodes: &[BvhNode], root
         if rd[0].abs() > 1e-12 {
             1.0 / rd[0]
         } else {
-            1e12
+            1e12_f64.copysign(rd[0])
         },
         if rd[1].abs() > 1e-12 {
             1.0 / rd[1]
         } else {
-            1e12
+            1e12_f64.copysign(rd[1])
         },
         if rd[2].abs() > 1e-12 {
             1.0 / rd[2]
         } else {
-            1e12
+            1e12_f64.copysign(rd[2])
         },
     ];
     let mut best_t = f64::INFINITY;
