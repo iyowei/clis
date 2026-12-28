@@ -474,9 +474,17 @@ pub fn audit_3mf_mesh_structural_integrity(
                     .and_then(|o| o.own_meta.get("brim_type"))
                     .map(|s| s.as_str())
                     .unwrap_or(global_brim_type);
+                let eff_brim_width_mm = ctx
+                    .model_settings
+                    .objects
+                    .get(&oid)
+                    .and_then(|o| o.own_meta.get("brim_width"))
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .unwrap_or(global_brim_width_mm);
                 let has_brim = !eff_brim.is_empty() && eff_brim != "no_brim";
                 let cg_allow = if has_brim {
-                    global_brim_width_mm.max(2.0)
+                    eff_brim_width_mm.max(2.0)
                 } else {
                     2.0
                 };
