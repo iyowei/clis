@@ -459,7 +459,45 @@ pub fn english_gate_family_summary(code: &str) -> Option<&'static str> {
         "PRV-06" => Some(
             "Fastener declaration sidecar (Metadata/hardware_kit_fasteners.config) is corrupted or mismatches provenance SHA-256",
         ),
+        "NOZ-01" => Some(
+            "Internal solid infill uses a self-crossing/non-monotonic pattern that builds colliding ridges prone to sticking to the nozzle flat",
+        ),
+        "NOZ-02" => Some(
+            "Multi-carrier overlap, bottom solid flow ratio, wipe, or retract_lift_below allows excess buildup/scraping onto the hotend",
+        ),
+        "NOZ-03" => Some(
+            "Sticky/CF filament allows unlifted surface travel scraping; enable Slope Lift >= 0.40 mm and retract_lift_below='0' or >= part top Z",
+        ),
+        "NOZ-04" => Some(
+            "Effective solid/top-surface extrusion ratio exceeds anti-buildup ceiling (<= 1.05x), pushing excess melt onto the nozzle tip",
+        ),
+        "STR-08" => Some(
+            "Normal-layer wall/solid line width is below the weld-neck strength floor (inner wall >= 1.00*D_n, outer/solid >= 0.95*D_n)",
+        ),
+        "VLH-SMOOTH-01" => Some(
+            "Variable layer height transition exceeds continuity limits (step ratio <= 1.28x, |dH| <= 0.040 mm); insert cosine transition bands",
+        ),
+        "VLH-SMOOTH-02" => Some(
+            "Outer wall speed (|dV| <= 16 mm/s) or line width (|dW| <= 0.050 mm) jumps sharply across a VLH transition",
+        ),
+        "VLH-SMOOTH-03" => {
+            Some("Sliced G-code exhibits an abrupt cliff between adjacent variable layer heights")
+        }
+        "BTM-GAP-01" => Some(
+            "Effective initial-layer flow ratio is below the bottom-wetting closure floor (CF >= 1.015, neat >= 1.005)",
+        ),
+        "BTM-GAP-02" => Some(
+            "initial_layer_infill_speed exceeds 1.40x initial_layer_speed, causing short-stroke PA under-extrusion gaps",
+        ),
+        "SC-11" => Some(
+            "CF filament scarf gap exceeds the tight fusion ceiling (<= 12%, target 8%-10%) under low flow ratio",
+        ),
+        "SC-12" => Some(
+            "Thin-layer CF scarf step lift dz is below fiber-safe clearance; reduce seam_slope_steps to avoid grinding fibers",
+        ),
         _ => match prefix {
+            "NOZ" => Some("Nozzle buildup / hotend sticking prevention gate failed"),
+            "BTM" => Some("Initial-layer bottom-fusion gap closure gate failed"),
             "HSI" => Some("Per-object heat-set insert screw-hole design audit failed"),
             "ENUM" => Some("Exhaustive per-plate/per-object 3MF audit coverage gate failed"),
             "AIRDUCT" => Some("Adaptive chamber airduct / 4-fan coherence gate failed"),
