@@ -1741,10 +1741,19 @@ pub fn audit_3mf_preflight(
         .unwrap_or("no ironing")
         .trim()
         .eq_ignore_ascii_case("no ironing");
-    let pol = if track == "repo_production"
-        && let Some(ref pd) = pkg_dir
-        && let Some(pkg_name) = pd.file_name().and_then(|n| n.to_str())
-    {
+    let pol = if track == "repo_production" {
+        let Some(ref pd) = pkg_dir else {
+            return Err(
+                "repo_production track requires a resolvable package directory (refusing silent downgrade to universal preflight policy)"
+                    .to_string(),
+            );
+        };
+        let Some(pkg_name) = pd.file_name().and_then(|n| n.to_str()) else {
+            return Err(format!(
+                "repo_production track failed to resolve package name from {}",
+                pd.display()
+            ));
+        };
         make_package_audit_policy(pkg_name, Some(false))?
     } else {
         make_universal_preflight_policy(irn_on, false, false, false)
