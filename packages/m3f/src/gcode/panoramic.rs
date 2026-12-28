@@ -126,9 +126,15 @@ pub fn analyze_benchy_hull_line_gcode(
             cur_feat = rest.trim().to_ascii_lowercase();
             continue;
         }
-        if s.starts_with("G1 ") || s.starts_with("G0 ") {
+        let is_linear = s.starts_with("G1 ") || s.starts_with("G0 ");
+        let is_arc_cw = s.starts_with("G2 ");
+        let is_arc_ccw = s.starts_with("G3 ");
+        if is_linear || is_arc_cw || is_arc_ccw {
             let mut nx = cur_x;
             let mut ny = cur_y;
+            let mut i_off = 0.0_f64;
+            let mut j_off = 0.0_f64;
+            let mut r_tok: Option<f64> = None;
             let mut de = 0.0_f64;
             for tok in s.split_ascii_whitespace().skip(1) {
                 if tok.starts_with(';') {
@@ -147,6 +153,21 @@ pub fn analyze_benchy_hull_line_gcode(
                     b'Y' => {
                         if let Some(v) = parse_f(&tok[1..]) {
                             ny = v;
+                        }
+                    }
+                    b'I' => {
+                        if let Some(v) = parse_f(&tok[1..]) {
+                            i_off = v;
+                        }
+                    }
+                    b'J' => {
+                        if let Some(v) = parse_f(&tok[1..]) {
+                            j_off = v;
+                        }
+                    }
+                    b'R' => {
+                        if let Some(v) = parse_f(&tok[1..]) {
+                            r_tok = Some(v);
                         }
                     }
                     b'F' => {
@@ -171,7 +192,11 @@ pub fn analyze_benchy_hull_line_gcode(
                     _ => {}
                 }
             }
-            let dist = (nx - cur_x).hypot(ny - cur_y);
+            let dist = if is_linear {
+                (nx - cur_x).hypot(ny - cur_y)
+            } else {
+                arc_move_length_2d([cur_x, cur_y], [nx, ny], [i_off, j_off], r_tok, is_arc_ccw)
+            };
             cur_x = nx;
             cur_y = ny;
             if dist > 0.0 && cur_f_mm_s > 0.1 {
@@ -243,6 +268,41 @@ pub fn analyze_benchy_hull_line_gcode(
         suspect_layers: suspects,
         warnings,
     }
+}
+
+fn arc_move_length_2d(
+    p0: [f64; 2],
+    p1: [f64; 2],
+    ij: [f64; 2],
+    r_tok: Option<f64>,
+    ccw: bool,
+) -> f64 {
+    let chord = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+    if let Some(r_raw) = r_tok {
+        let r = r_raw.abs();
+        if r > 1e-6 && chord > 1e-9 && chord <= 2.0 * r + 1e-6 {
+            let sin_half = (0.5 * chord / r).clamp(0.0, 1.0);
+            let mut sweep = 2.0 * sin_half.asin();
+            if r_raw < 0.0 {
+                sweep = std::f64::consts::TAU - sweep;
+            }
+            return r * sweep;
+        }
+        return chord;
+    }
+    let cx = p0[0] + ij[0];
+    let cy = p0[1] + ij[1];
+    let r = (p0[0] - cx).hypot(p0[1] - cy);
+    if r <= 1e-6 {
+        return chord;
+    }
+    let a0 = (p0[1] - cy).atan2(p0[0] - cx);
+    let a1 = (p1[1] - cy).atan2(p1[0] - cx);
+    let mut sweep = if ccw { a1 - a0 } else { a0 - a1 };
+    if sweep <= 1e-9 {
+        sweep += std::f64::consts::TAU;
+    }
+    r * sweep
 }
 
 pub fn analyze_benchy_hull_line_gcode_default(gcode_text: &str) -> HullLineReport {
