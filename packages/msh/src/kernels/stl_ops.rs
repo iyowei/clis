@@ -327,23 +327,28 @@ pub fn detect_stl_vlh_bands(
             (None, false) => {}
         }
     }
-    let mut merged: Vec<VlhRecommendedBand> = Vec::new();
+    let mut merged: Vec<(f64, f64, f64, f64)> = Vec::new();
     for (a, b, sa, ta) in raw {
         if let Some(last) = merged.last_mut()
-            && a - last.max_z_mm < 2.5
+            && a - last.1 < 2.5
         {
-            last.max_z_mm = (b * 100.0).round() / 100.0;
+            last.1 = b;
+            last.2 += sa;
+            last.3 += ta;
             continue;
         }
-        if b - a >= 0.8 {
-            merged.push(VlhRecommendedBand {
-                min_z_mm: (a * 100.0).round() / 100.0,
-                max_z_mm: (b * 100.0).round() / 100.0,
-                target_layer_height_mm: fine_lh_mm,
-                sloped_area_ratio: ((sa / ta.max(1e-6)) * 1000.0).round() / 1000.0,
-            });
-        }
+        merged.push((a, b, sa, ta));
     }
+    let merged: Vec<VlhRecommendedBand> = merged
+        .into_iter()
+        .filter(|(a, b, _, _)| b - a >= 0.8)
+        .map(|(a, b, sa, ta)| VlhRecommendedBand {
+            min_z_mm: (a * 100.0).round() / 100.0,
+            max_z_mm: (b * 100.0).round() / 100.0,
+            target_layer_height_mm: fine_lh_mm,
+            sloped_area_ratio: ((sa / ta.max(1e-6)) * 1000.0).round() / 1000.0,
+        })
+        .collect();
     Ok(merged)
 }
 
