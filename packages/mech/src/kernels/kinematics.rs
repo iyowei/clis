@@ -236,13 +236,21 @@ pub fn analyze_dof_constraints(
         }
     }
 
-    let mat = DMatrix::<f64>::from_row_slice(total_constraints, 6, &rows);
+    // Pad rows to >= 6 so nalgebra thin SVD always yields a full 6x6 orthonormal V^T
+    // (under-constrained systems with total_constraints < 6 previously panicked indexing V^T).
+    let mat_rows = total_constraints.max(6);
+    if total_constraints < 6 {
+        rows.resize(mat_rows * 6, 0.0);
+    }
+    let mat = DMatrix::<f64>::from_row_slice(mat_rows, 6, &rows);
     let svd = mat.svd(false, true);
     let mut sv = vec![0.0f64; 6];
     for (i, &val) in svd.singular_values.iter().enumerate() {
         sv[i] = val;
     }
-    let rank = sv.iter().filter(|&&s| s > req.svd_tol).count();
+    let max_sv = sv.iter().copied().fold(0.0f64, f64::max);
+    let eff_tol = req.svd_tol.max(1e-12 * max_sv);
+    let rank = sv.iter().filter(|&&s| s > eff_tol).count();
     let free_dof = 6usize.saturating_sub(rank);
     let redundant_constraints = total_constraints.saturating_sub(rank);
 
@@ -403,5 +411,42 @@ mod tests {
         let r = analyze_dof_constraints(&req).unwrap();
         assert_eq!(r.rank, 6);
         assert_eq!(r.free_dof, 0);
+    }
+
+    #[test]
+    fn underconstrained_systems_do_not_panic() {
+        let one_pt = analyze_dof_constraints(&DofConstraintsRequest {
+            contacts: vec![ContactConstraintInput {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                nx: 0.0,
+                ny: 0.0,
+                nz: 1.0,
+                kind: "point_contact".into(),
+            }],
+            svd_tol: 1e-6,
+        })
+        .unwrap();
+        assert_eq!(one_pt.rank, 1);
+        assert_eq!(one_pt.free_dof, 5);
+        assert_eq!(one_pt.nullspace_twists.len(), 5);
+
+        let one_plane = analyze_dof_constraints(&DofConstraintsRequest {
+            contacts: vec![ContactConstraintInput {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                nx: 0.0,
+                ny: 0.0,
+                nz: 1.0,
+                kind: "planar_mate".into(),
+            }],
+            svd_tol: 1e-6,
+        })
+        .unwrap();
+        assert_eq!(one_plane.rank, 3);
+        assert_eq!(one_plane.free_dof, 3);
+        assert_eq!(one_plane.nullspace_twists.len(), 3);
     }
 }
