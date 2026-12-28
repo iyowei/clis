@@ -205,17 +205,17 @@ pub fn wall_thickness_3d_bvh(
                 if rd[0].abs() > 1e-12 {
                     1.0 / rd[0]
                 } else {
-                    1e12
+                    1e12_f64.copysign(rd[0])
                 },
                 if rd[1].abs() > 1e-12 {
                     1.0 / rd[1]
                 } else {
-                    1e12
+                    1e12_f64.copysign(rd[1])
                 },
                 if rd[2].abs() > 1e-12 {
                     1.0 / rd[2]
                 } else {
-                    1e12
+                    1e12_f64.copysign(rd[2])
                 },
             ];
 
