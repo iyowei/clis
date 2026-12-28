@@ -42,6 +42,7 @@ const KNOWN_COMMANDS: &[&str] = &[
     "kinematics",
     "retention",
     "fea",
+    "serve",
     "doctor",
     "cache",
     "lang",
@@ -122,6 +123,7 @@ pub enum Command {
     Doctor,
     Cache(CacheAction),
     Lang(Option<LangPref>),
+    Serve,
     RunOp { op: MechOp, input: Option<PathBuf> },
 }
 
@@ -358,6 +360,25 @@ pub fn parse_args(args: &[String]) -> Result<ParsedCli, CliError> {
             err_lang,
             json_hint,
         )?,
+        "serve" => {
+            if wants_help {
+                Command::Help(HelpTopic::Root)
+            } else if !sub_args.is_empty() {
+                return Err(CliError {
+                    code: "INVALID_ARGUMENT",
+                    message: err_lang
+                        .pick(
+                            &format!("serve 不支持参数: {}", sub_args[0]),
+                            &format!("unknown option for serve: {}", sub_args[0]),
+                        )
+                        .into(),
+                    exit_code: 1,
+                    json: json_hint,
+                });
+            } else {
+                Command::Serve
+            }
+        }
         "doctor" => {
             if wants_help {
                 Command::Help(HelpTopic::Doctor)
@@ -579,6 +600,10 @@ fn execute_inner(parsed: &ParsedCli) -> ExecOutput {
         Command::Doctor => run_doctor(lang, parsed.json),
         Command::Cache(act) => run_cache(act, lang, parsed.json),
         Command::Lang(pref) => run_lang(parsed.lang_override, *pref, parsed.json),
+        Command::Serve => match crate::serve::run_serve_loop() {
+            Ok(()) => ExecOutput::ok_text(String::new()),
+            Err(e) => ExecOutput::err("SERVE_ERROR", &e, 1, parsed.json),
+        },
         Command::RunOp { op, input } => run_mech_op(op, input.as_deref(), lang, parsed.json),
     }
 }
