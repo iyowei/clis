@@ -194,6 +194,12 @@ fn solve_active_set_core(
     let mut active = fixed_set_nodes.clone();
     let mut u = vec![0.0_f64; ndof];
 
+    let f_scale = f_vec
+        .iter()
+        .copied()
+        .fold(1.0_f64, |acc, v| acc.max(v.abs()));
+    let r_tol = 1e-9 * f_scale;
+
     for _ in 0..25 {
         let mut fx = fixed_mask.to_vec();
         for &n in &active {
@@ -207,16 +213,18 @@ fn solve_active_set_core(
                 r[row] += kval * uc;
             }
         }
+        let u_scale = u.iter().copied().fold(1.0_f64, |acc, v| acc.max(v.abs()));
+        let u_tol = 1e-12 * u_scale;
 
         let mut released = BTreeSet::new();
         for &n in &active {
-            if sgn * r[2 * n + contact_axis] > 1e-9 {
+            if sgn * r[2 * n + contact_axis] > r_tol {
                 released.insert(n);
             }
         }
         let mut added = BTreeSet::new();
         for &n in fixed_set_nodes {
-            if !active.contains(&n) && sgn * u[2 * n + contact_axis] > 1e-12 {
+            if !active.contains(&n) && sgn * u[2 * n + contact_axis] > u_tol {
                 added.insert(n);
             }
         }
