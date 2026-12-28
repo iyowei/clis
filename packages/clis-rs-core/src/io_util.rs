@@ -206,11 +206,10 @@ fn write_atomic_inner(path: &Path, content: &[u8], private_mode: bool) -> Result
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn write_file_atomic_and_read_split_respect_symlink_policy() {
         use std::os::unix::fs::symlink;
