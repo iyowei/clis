@@ -4,8 +4,11 @@
 //!   `[u32 meta_len][meta_len bytes UTF-8 JSON][blob_0][blob_1]...`
 //! A `meta_len` of `0` or clean EOF terminates the server with exit code 0.
 
+use clis_rs_core::serve_wire::{
+    DEFAULT_RPC_BUF_CAP, WireRequest as RpcRequest, read_wire_request,
+    write_wire_response as write_response,
+};
 use rustc_hash::FxHashMap;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 
@@ -18,18 +21,7 @@ use crate::kernels::{
     shell_occlusion, stl_ops, svg_ops, viewer_ops, wall_bvh,
 };
 
-const MAX_META_BYTES: usize = 32 * 1024 * 1024;
-const MAX_BLOBS_TOTAL_BYTES: usize = 512 * 1024 * 1024;
 const MAX_HANDLES_PER_KIND: usize = 256;
-
-#[derive(Debug, Deserialize)]
-struct RpcRequest {
-    op: String,
-    #[serde(default)]
-    params: Value,
-    #[serde(default)]
-    blobs: Vec<usize>,
-}
 
 struct Session {
     next_id: u64,
@@ -954,27 +946,11 @@ fn dispatch(
     }
 }
 
-fn write_response<W: Write>(writer: &mut W, meta: &Value, blobs: &[Vec<u8>]) -> Result<(), String> {
-    let meta_bytes = serde_json::to_vec(meta).map_err(|e| format!("serialize response: {e}"))?;
-    let len_u32 =
-        u32::try_from(meta_bytes.len()).map_err(|_| "response metadata exceeds u32".to_string())?;
-    writer
-        .write_all(&len_u32.to_le_bytes())
-        .and_then(|()| writer.write_all(&meta_bytes))
-        .map_err(|e| format!("write response header: {e}"))?;
-    for b in blobs {
-        writer
-            .write_all(b)
-            .map_err(|e| format!("write response blob: {e}"))?;
-    }
-    writer.flush().map_err(|e| format!("flush response: {e}"))
-}
-
 pub fn run_serve_loop() -> Result<(), String> {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut reader = BufReader::new(stdin.lock());
-    let mut writer = BufWriter::new(stdout.lock());
+    let mut reader = BufReader::with_capacity(DEFAULT_RPC_BUF_CAP, stdin.lock());
+    let mut writer = BufWriter::with_capacity(DEFAULT_RPC_BUF_CAP, stdout.lock());
     run_serve_on_streams(&mut reader, &mut writer)
 }
 
@@ -983,50 +959,7 @@ pub fn run_serve_on_streams<R: Read, W: Write>(
     writer: &mut W,
 ) -> Result<(), String> {
     let mut sess = Session::new();
-    let mut len_buf = [0u8; 4];
-
-    loop {
-        match reader.read_exact(&mut len_buf) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(e) => return Err(format!("read frame length: {e}")),
-        }
-        let meta_len = u32::from_le_bytes(len_buf) as usize;
-        if meta_len == 0 {
-            return Ok(());
-        }
-        if meta_len > MAX_META_BYTES {
-            let err = json!({"ok": false, "error": format!("meta_len {meta_len} exceeds limit"), "blobs": []});
-            write_response(writer, &err, &[])?;
-            return Err("frame metadata limit exceeded".to_string());
-        }
-        let mut meta_buf = vec![0u8; meta_len];
-        reader
-            .read_exact(&mut meta_buf)
-            .map_err(|e| format!("read frame metadata: {e}"))?;
-        let req: RpcRequest = match serde_json::from_slice(&meta_buf) {
-            Ok(r) => r,
-            Err(e) => {
-                let err = json!({"ok": false, "error": format!("invalid request JSON: {e}"), "blobs": []});
-                write_response(writer, &err, &[])?;
-                continue;
-            }
-        };
-        let total_blobs: usize = req.blobs.iter().copied().sum();
-        if total_blobs > MAX_BLOBS_TOTAL_BYTES {
-            let err = json!({"ok": false, "error": format!("total blob size {total_blobs} exceeds limit"), "blobs": []});
-            write_response(writer, &err, &[])?;
-            return Err("blob size limit exceeded".to_string());
-        }
-        let mut blobs = Vec::with_capacity(req.blobs.len());
-        for sz in &req.blobs {
-            let mut b = vec![0u8; *sz];
-            reader
-                .read_exact(&mut b)
-                .map_err(|e| format!("read frame blob: {e}"))?;
-            blobs.push(b);
-        }
-
+    while let Some((req, blobs)) = read_wire_request(reader, writer)? {
         match dispatch(&mut sess, req, &blobs) {
             Ok((res, out_blobs)) => {
                 let lens: Vec<usize> = out_blobs.iter().map(Vec::len).collect();
@@ -1039,6 +972,7 @@ pub fn run_serve_on_streams<R: Read, W: Write>(
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

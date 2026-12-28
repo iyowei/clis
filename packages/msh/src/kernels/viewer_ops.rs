@@ -294,16 +294,7 @@ pub fn analyze_frame_metrics(
     Ok((p_std, hero_cov, border_clip, delta))
 }
 
-#[inline]
-fn median_f64(vals: &mut [f64]) -> f64 {
-    let n = vals.len();
-    vals.sort_by(|a, b| a.total_cmp(b));
-    if n % 2 == 1 {
-        vals[n / 2]
-    } else {
-        0.5 * (vals[n / 2 - 1] + vals[n / 2])
-    }
-}
+use clis_rs_core::quantiles::median_f64;
 
 pub fn slice_stl_inward_wall_batch(
     n_s: &[f32],

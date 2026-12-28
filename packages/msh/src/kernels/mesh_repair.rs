@@ -1,6 +1,7 @@
 //! Robust Soft-L1 circle / revolution-axis / sector-circle fitting, connected-component
 //! filtering, sparse Laplacian harmonic patch inpainting, and bilateral normal fairing.
 
+use clis_rs_core::quantiles::linear_quantile;
 use faer::linalg::solvers::Solve;
 use faer::sparse::{SparseColMat, Triplet};
 use faer::{Mat, Side};
@@ -9,22 +10,6 @@ use rayon::prelude::*;
 
 pub type Circle2dResult = (f64, f64, f64, Vec<f64>);
 pub type RemoveCcResult = (Vec<f64>, usize, Vec<i32>, usize, usize);
-
-fn linear_quantile(vals: &mut [f64], q: f64) -> f64 {
-    if vals.is_empty() {
-        return 0.0;
-    }
-    vals.sort_by(f64::total_cmp);
-    let m = vals.len();
-    if m == 1 {
-        return vals[0];
-    }
-    let pos = q.clamp(0.0, 1.0) * (m - 1) as f64;
-    let lo = pos.floor() as usize;
-    let hi = pos.ceil() as usize;
-    let frac = pos - lo as f64;
-    vals[lo] * (1.0 - frac) + vals[hi] * frac
-}
 
 fn exact_median(vals: &[f64]) -> f64 {
     let mut copy = vals.to_vec();

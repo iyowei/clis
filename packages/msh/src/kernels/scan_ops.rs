@@ -1,25 +1,10 @@
 //! 3D KD-tree, RANSAC plane fitting, trimmed Kabsch ICP, and 1D Gaussian filter.
 
+use clis_rs_core::quantiles::linear_quantile;
 use kiddo::{ImmutableKdTree, SquaredEuclidean};
 use nalgebra::{Matrix3, SymmetricEigen, Vector3};
 use rayon::prelude::*;
 use serde::Serialize;
-
-fn linear_quantile(vals: &mut [f64], q: f64) -> f64 {
-    if vals.is_empty() {
-        return 0.0;
-    }
-    vals.sort_by(f64::total_cmp);
-    let m = vals.len();
-    if m == 1 {
-        return vals[0];
-    }
-    let pos = q.clamp(0.0, 1.0) * (m - 1) as f64;
-    let lo = pos.floor() as usize;
-    let hi = pos.ceil() as usize;
-    let frac = pos - lo as f64;
-    vals[lo] * (1.0 - frac) + vals[hi] * frac
-}
 
 pub struct KdTree3d {
     tree: Option<ImmutableKdTree<f64, 3>>,

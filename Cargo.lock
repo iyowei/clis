@@ -511,6 +511,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "clis-rs-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2129,10 +2139,10 @@ dependencies = [
 name = "mech"
 version = "0.1.0"
 dependencies = [
+ "clis-rs-core",
  "ctrlc",
  "faer",
  "kiddo",
- "libc",
  "nalgebra",
  "rayon",
  "serde",
@@ -2363,12 +2373,12 @@ dependencies = [
 name = "msh"
 version = "0.1.0"
 dependencies = [
+ "clis-rs-core",
  "ctrlc",
  "faer",
  "fast-float2",
  "flate2",
  "kiddo",
- "libc",
  "nalgebra",
  "rayon",
  "rustc-hash",
