@@ -391,10 +391,10 @@ pub struct SolveArgs {
     pub layer_height_explicit: bool,
     pub heights_mm: Option<Vec<f64>>,
     pub bands_spec: Option<String>,
-    pub line_width_mm: f64,
+    pub line_width_mm: Option<f64>,
     pub nozzle_temp_c: Option<f64>,
     pub bed_temp_c: Option<f64>,
-    pub flow_ratio: f64,
+    pub flow_ratio: Option<f64>,
     pub span_mm: f64,
     pub height_mm: f64,
     pub angle_deg: f64,
@@ -437,10 +437,10 @@ impl Default for SolveArgs {
             layer_height_explicit: false,
             heights_mm: None,
             bands_spec: None,
-            line_width_mm: 0.45,
+            line_width_mm: None,
             nozzle_temp_c: None,
             bed_temp_c: None,
-            flow_ratio: 0.98,
+            flow_ratio: None,
             span_mm: 120.0,
             height_mm: 40.0,
             angle_deg: 45.0,
@@ -1790,7 +1790,7 @@ fn parse_solve_sub(
             }
             "--line-width" => {
                 let v = take_v(&mut i)?;
-                s.line_width_mm = parse_f64_opt(&v, "--line-width", lang, json)?;
+                s.line_width_mm = Some(parse_f64_opt(&v, "--line-width", lang, json)?);
             }
             "--nozzle-temp" => {
                 let v = take_v(&mut i)?;
@@ -1802,7 +1802,7 @@ fn parse_solve_sub(
             }
             "--flow" => {
                 let v = take_v(&mut i)?;
-                s.flow_ratio = parse_f64_opt(&v, "--flow", lang, json)?;
+                s.flow_ratio = Some(parse_f64_opt(&v, "--flow", lang, json)?);
             }
             "--span" => {
                 let v = take_v(&mut i)?;

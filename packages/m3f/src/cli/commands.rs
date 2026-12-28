@@ -3200,10 +3200,14 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
         "ilf" | "initial-layer-flow" => {
             let mut p = InitialLayerFlowParams::defaults_for(&args.material, &args.bed_type);
             p.nozzle_diameter_mm = args.nozzle_diameter_mm;
-            p.initial_layer_line_width_mm = args.line_width_mm;
+            if let Some(lw) = args.line_width_mm {
+                p.initial_layer_line_width_mm = lw;
+            }
             p.initial_layer_height_mm = args.layer_height_mm;
             p.nozzle_temp_c = args.nozzle_temp_c;
-            p.filament_flow_ratio = Some(args.flow_ratio);
+            if let Some(fl) = args.flow_ratio {
+                p.filament_flow_ratio = Some(fl);
+            }
             p.ambient = Some(&amb);
             solve_initial_layer_flow(&p)
                 .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
@@ -3212,10 +3216,14 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             let mut p = BottomFusionParams::defaults_for(&args.material, &args.bed_type);
             p.nozzle_diameter_mm = args.nozzle_diameter_mm;
             p.initial_layer_height_mm = args.layer_height_mm;
-            p.initial_layer_line_width_mm = args.line_width_mm.max(args.layer_height_mm + 0.1);
+            if let Some(lw) = args.line_width_mm {
+                p.initial_layer_line_width_mm = lw.max(args.layer_height_mm + 0.1);
+            }
             p.initial_layer_speed_mm_s = args.speed_mm_s.clamp(15.0, 50.0);
             p.initial_layer_infill_speed_mm_s = (args.speed_mm_s * 1.15).clamp(25.0, 60.0);
-            p.filament_flow_ratio = Some(args.flow_ratio);
+            if let Some(fl) = args.flow_ratio {
+                p.filament_flow_ratio = Some(fl);
+            }
             p.ambient = Some(&amb);
             solve_bottom_fusion_budget(&p)
                 .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
@@ -3283,19 +3291,30 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             let rep = solve_vlh_smooth_curve(&p)?;
             serde_json::to_value(rep).map_err(|e| e.to_string())
         })(),
-        "bridge" => solve_bridge_physics(
-            &args.material,
-            args.nozzle_diameter_mm,
-            args.layer_height_mm,
-            0.33,
-            None,
-            args.flow_ratio,
-            FlowRatioMode::Calibrated,
-            args.nozzle_temp_c,
-            None,
-            Some(&amb),
-        )
-        .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string())),
+        "bridge" => {
+            let eff_flow = args.flow_ratio.unwrap_or_else(|| {
+                crate::physics::materials::lookup_benchmark_defaults(&args.material)
+                    .map(|b| b.flow_ratio)
+                    .or_else(|| {
+                        InitialLayerFlowParams::defaults_for(&args.material, &args.bed_type)
+                            .filament_flow_ratio
+                    })
+                    .unwrap_or(0.95)
+            });
+            solve_bridge_physics(
+                &args.material,
+                args.nozzle_diameter_mm,
+                args.layer_height_mm,
+                0.33,
+                None,
+                eff_flow,
+                FlowRatioMode::Calibrated,
+                args.nozzle_temp_c,
+                None,
+                Some(&amb),
+            )
+            .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
+        }
         "vlh-safe-speed" | "vlh" => (|| -> Result<Value, String> {
             let eval_h = if args.heights_mm.is_some() {
                 args.heights_mm
@@ -3314,13 +3333,14 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                     vec![0.20, 0.12]
                 }
             });
+            let eff_lw = args.line_width_mm.unwrap_or(0.45);
             let stack = solve_multi_vlh_stack_plan(
                 &args.material,
                 &heights,
                 args.nozzle_diameter_mm,
                 &args.bed_type,
                 None,
-                args.line_width_mm,
+                eff_lw,
                 0.45,
                 0.45,
                 0.45,
@@ -3360,7 +3380,7 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                 &args.material,
                 eval_h,
                 args.nozzle_diameter_mm,
-                args.line_width_mm,
+                eff_lw,
                 nom_w,
                 nom_w,
                 nom_w,
@@ -3397,7 +3417,9 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             let mut p = SafeSpeedParams::defaults_for(&args.material);
             p.nozzle_diameter_mm = args.nozzle_diameter_mm;
             p.layer_height_mm = args.layer_height_mm;
-            p.outer_wall_line_width_mm = args.line_width_mm;
+            if let Some(lw) = args.line_width_mm {
+                p.outer_wall_line_width_mm = lw;
+            }
             p.bed_type = &args.bed_type;
             p.machine_kinematics = kinematics_str;
             if let Some(ref hw) = resolved_hw {
@@ -3418,12 +3440,12 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             &args.material,
             args.layer_height_mm,
             None,
-            args.line_width_mm,
+            args.line_width_mm.unwrap_or(0.45),
             20.0,
             args.nozzle_diameter_mm,
             args.nozzle_temp_c,
             args.speed_mm_s,
-            Some(args.flow_ratio),
+            args.flow_ratio,
             false,
         )
         .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string())),
@@ -3472,7 +3494,7 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             &args.material,
             args.angle_deg,
             args.layer_height_mm,
-            args.line_width_mm,
+            args.line_width_mm.unwrap_or(0.45),
             args.speed_mm_s,
             45.0,
             args.nozzle_diameter_mm,
@@ -3487,7 +3509,9 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             p.nozzle_temp_c = args.nozzle_temp_c;
             p.bed_temp_c = args.bed_temp_c;
             p.bed_type = &args.bed_type;
-            p.line_width_mm = args.line_width_mm;
+            if let Some(lw) = args.line_width_mm {
+                p.line_width_mm = lw;
+            }
             p.layer_height_mm = args.layer_height_mm;
             p.nozzle_diameter_mm = args.nozzle_diameter_mm;
             p.fan_min_pct = args.fan_min_pct;
@@ -3503,11 +3527,14 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                 .and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
         }
         "delamination" => {
+            let eff_lw = args.line_width_mm.unwrap_or(0.45);
             let mut p = InterlayerAdhesionWindowParams::default_for(&args.material);
             p.nozzle_temp_c = args.nozzle_temp_c;
             p.bed_temp_c = args.bed_temp_c;
             p.bed_type = &args.bed_type;
-            p.line_width_mm = args.line_width_mm;
+            if let Some(lw) = args.line_width_mm {
+                p.line_width_mm = lw;
+            }
             p.layer_height_mm = args.layer_height_mm;
             p.nozzle_diameter_mm = args.nozzle_diameter_mm;
             p.fan_min_pct = args.fan_min_pct;
@@ -3520,7 +3547,7 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             p.z_height_mm = args.height_mm;
             p.ambient = Some(&amb);
             solve_interlayer_adhesion_window(&p).and_then(|r| {
-                let wall_t = (args.wall_loops.max(1) as f64) * args.line_width_mm.max(0.2);
+                let wall_t = (args.wall_loops.max(1) as f64) * eff_lw.max(0.2);
                 let inv = solve_delamination_geometry_inverse(
                     r.sf_dlm.max(1e-3),
                     r.min_dlm_sf.max(1.0),
@@ -3531,7 +3558,7 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                     args.span_mm.max(1.0),
                     (args.span_mm * 0.5).max(1.0),
                     1.0,
-                    args.line_width_mm.max(0.2),
+                    eff_lw.max(0.2),
                     "step_fillet_r_mm",
                     "span_length_mm",
                 )?;
@@ -3549,7 +3576,7 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             args.layer_height_mm,
             None,
             args.wall_loops,
-            Some(args.flow_ratio),
+            args.flow_ratio,
             0.65,
             None,
             &args.bed_type,
