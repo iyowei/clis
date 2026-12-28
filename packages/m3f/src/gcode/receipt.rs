@@ -261,6 +261,14 @@ pub fn build_slice_audit_receipt(
             "min_scarf_actual_length_ratio": policy.min_scarf_actual_length_ratio,
             "scarf_slope_min_perimeter_mm": policy.scarf_slope_min_perimeter_mm,
             "enforce_panoramic_gates": policy.enforce_panoramic_gates,
+            "enforce_vlh_curve_smoothing": policy.enforce_vlh_curve_smoothing,
+            "enforce_seamless_bottom_fusion": policy.enforce_seamless_bottom_fusion,
+            "enforce_cf_scarf_precision": policy.enforce_cf_scarf_precision,
+            "enforce_heatset_insert_audit": policy.enforce_heatset_insert_audit,
+            "enforce_interlayer_adhesion_window": policy.enforce_interlayer_adhesion_window,
+            "enforce_delamination_safety": policy.enforce_delamination_safety,
+            "enforce_overhang_cooling_coupling": policy.enforce_overhang_cooling_coupling,
+            "enforce_top_surface_pattern_tree": policy.enforce_top_surface_pattern_tree,
         },
         "passed": report.passed,
         "failures": report.failures,
@@ -405,6 +413,30 @@ pub fn verify_slice_audit_receipt(
         .unwrap_or(false);
     if !rec_passed || rec_fails {
         failures.push(format!("切片回执记录为失败: {:?}", rec.get("failures")));
+    }
+    let arch_file_name = arch
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if let Some(rec_arch_name) = rec.get("archive_name").and_then(|v| v.as_str())
+        && !rec_arch_name.is_empty()
+        && !arch_file_name.is_empty()
+        && rec_arch_name != arch_file_name
+    {
+        failures.push(format!(
+            "切片回执 archive_name={rec_arch_name:?} != 当前文件 {arch_file_name:?}"
+        ));
+    }
+    if let Some(pg) = rec.get("policy_gates") {
+        if let Some(pg_obj) = pg.as_object() {
+            for (gk, gv) in pg_obj {
+                if (gk.starts_with("enforce_") || gk.starts_with("forbid_")) && !gv.is_boolean() {
+                    failures.push(format!("切片回执 policy_gates.{gk} 必须为布尔值"));
+                }
+            }
+        } else {
+            failures.push("切片回执 policy_gates 必须为 JSON 对象".into());
+        }
     }
     if let Some(exp_prof) = expected_profile {
         let got_prof = rec.get("profile").and_then(|v| v.as_str()).unwrap_or("");
