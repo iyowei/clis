@@ -289,7 +289,7 @@ pub fn align_point_clouds_icp(
         return Err("trim_quantile and tol_mm must be finite".to_string());
     }
 
-    let step = 1usize.max(src_full.len() / max_source_points);
+    let step = 1usize.max(src_full.len().div_ceil(max_source_points));
     let src: Vec<[f64; 3]> = src_full.iter().step_by(step).copied().collect();
 
     let mut rot = Matrix3::from_row_slice(&init_rot);
@@ -363,8 +363,16 @@ pub fn align_point_clouds_icp(
             .ok_or_else(|| "Kabsch SVD missing V^T".to_string())?;
         let mut d_rot = vt_m.transpose() * u_m.transpose();
         if d_rot.determinant() < 0.0 {
+            // nalgebra SVD does not guarantee descending singular values; flip the row
+            // corresponding to the smallest singular value (canonical Kabsch fix).
+            let mut min_i = 0usize;
+            for i in 1..3 {
+                if svd.singular_values[i] < svd.singular_values[min_i] {
+                    min_i = i;
+                }
+            }
             for c in 0..3 {
-                vt_m[(2, c)] *= -1.0;
+                vt_m[(min_i, c)] *= -1.0;
             }
             d_rot = vt_m.transpose() * u_m.transpose();
         }
@@ -470,7 +478,14 @@ pub fn gaussian_filter1d(values: &[f64], sigma: f64, mode: &str) -> Result<Vec<f
     if n == 0 || sigma == 0.0 {
         return Ok(values.to_vec());
     }
-    let radius = (4.0 * sigma + 0.5).floor() as usize;
+    const MAX_GAUSS_RADIUS: usize = 10_000;
+    let radius_f = (4.0 * sigma + 0.5).floor();
+    if radius_f > MAX_GAUSS_RADIUS as f64 {
+        return Err(format!(
+            "gaussian_filter1d sigma={sigma} produces radius {radius_f} > limit {MAX_GAUSS_RADIUS}"
+        ));
+    }
+    let radius = radius_f as usize;
     if radius == 0 {
         return Ok(values.to_vec());
     }
