@@ -231,8 +231,16 @@ pub fn compute_all_plate_slice_cache_keys_with_identity(
         .iter()
         .filter(|n| {
             (n.starts_with("Metadata/filament_settings_") && n.ends_with(".config"))
-                || n.as_str() == "Metadata/process_settings_1.config"
-                || n.as_str() == "Metadata/custom_gcode_per_layer.xml"
+                || matches!(
+                    n.as_str(),
+                    "Metadata/process_settings_1.config"
+                        | "Metadata/custom_gcode_per_layer.xml"
+                        | "Metadata/thread_bands.config"
+                        | "Metadata/hardware_kit_thread_bands.config"
+                        | "Metadata/hardware_kit_fasteners.config"
+                        | "Metadata/provenance.json"
+                        | "Metadata/hardware_kit_provenance.json"
+                )
         })
         .filter_map(|n| zf.read_entry(n, max_read).ok().map(|b| (n.clone(), b)))
         .collect();
