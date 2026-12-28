@@ -1582,10 +1582,16 @@ fn audit_single_object(
                         && bores[oj].diameter_mm < b.diameter_mm - 0.12
                 });
                 if !b.is_through || has_smaller_coax_step_wl {
+                    let r = 0.5 * b.diameter_mm;
+                    let z_band = if b.axis_idx == 2 {
+                        Some((b.w_min, b.w_max))
+                    } else {
+                        Some((b.center_uv[1] - r, b.center_uv[1] + r))
+                    };
                     let min_wl = min_wall_loops_in_z_band(
                         inp.effective_wall_loops,
                         &inp.lcr_min_wall_loops,
-                        None,
+                        z_band,
                     );
                     if min_wl < 3 {
                         push_issue(format!(
