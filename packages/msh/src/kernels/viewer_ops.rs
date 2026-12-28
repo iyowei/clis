@@ -33,6 +33,9 @@ pub fn pack_meshes_compact_gzip(
     pos_scale: f64,
     compress_level: u32,
 ) -> Result<(Vec<PackedManifestRow>, Vec<u8>, usize), String> {
+    if !pos_scale.is_finite() || pos_scale <= 0.0 {
+        return Err(format!("pos_scale must be finite and > 0, got {pos_scale}"));
+    }
     let limit_mm = 32700.0_f64 / pos_scale;
 
     struct EncodedChunk {
@@ -50,6 +53,12 @@ pub fn pack_meshes_compact_gzip(
         .map(|m| {
             let mut max_abs = 0.0_f32;
             for &v in m.pos {
+                if !v.is_finite() {
+                    return Err(format!(
+                        "mesh {} contains non-finite vertex coordinate",
+                        m.key
+                    ));
+                }
                 let av = v.abs();
                 if av > max_abs {
                     max_abs = av;
@@ -71,12 +80,24 @@ pub fn pack_meshes_compact_gzip(
             let (idx_bytes, idx_raw) = if m.n_verts <= 65535 {
                 let mut out = Vec::with_capacity(m.n_idx * 2);
                 for &iv in m.idx {
+                    if (iv as usize) >= m.n_verts {
+                        return Err(format!(
+                            "mesh {} index {iv} out of bounds for n_verts={}",
+                            m.key, m.n_verts
+                        ));
+                    }
                     out.extend_from_slice(&(iv as u16).to_le_bytes());
                 }
                 (2usize, out)
             } else {
                 let mut out = Vec::with_capacity(m.n_idx * 4);
                 for &iv in m.idx {
+                    if (iv as usize) >= m.n_verts {
+                        return Err(format!(
+                            "mesh {} index {iv} out of bounds for n_verts={}",
+                            m.key, m.n_verts
+                        ));
+                    }
                     out.extend_from_slice(&iv.to_le_bytes());
                 }
                 (4usize, out)
@@ -304,6 +325,9 @@ pub fn slice_stl_inward_wall_batch(
     min_abs_y: f64,
     max_r_mm: f64,
 ) -> Result<Vec<[f64; 5]>, String> {
+    if n_bins == 0 {
+        return Err("n_bins must be >= 1".to_string());
+    }
     if !n_s.len().is_multiple_of(3) || v_s.len() != (n_s.len() / 3) * 9 {
         return Err("n_vec/v_tris flat slice shape mismatch".to_string());
     }
