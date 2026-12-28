@@ -398,6 +398,9 @@ pub fn solve_linear_stackup(req: &LinearStackupRequest) -> Result<LinearStackupR
     if req.contributors.is_empty() {
         return Err("contributors cannot be empty".to_string());
     }
+    if !req.rss_sigma_k.is_finite() || req.rss_sigma_k <= 0.0 {
+        return Err("rss_sigma_k must be finite and > 0".to_string());
+    }
     let mut nominal = 0.0f64;
     let mut mean = 0.0f64;
     let mut wc_half = 0.0f64;
@@ -408,13 +411,34 @@ pub fn solve_linear_stackup(req: &LinearStackupRequest) -> Result<LinearStackupR
         if c.sign != 1 && c.sign != -1 {
             return Err(format!("{}: sign must be +1 or -1", c.name));
         }
+        if !c.nominal_mm.is_finite()
+            || !c.plus_mm.is_finite()
+            || !c.minus_mm.is_finite()
+            || c.plus_mm < 0.0
+            || c.minus_mm < 0.0
+        {
+            return Err(format!(
+                "{}: nominal_mm/plus_mm/minus_mm must be finite and plus/minus >= 0",
+                c.name
+            ));
+        }
         let sgn = f64::from(c.sign);
         let center_offset = 0.5 * (c.plus_mm - c.minus_mm);
         let half = 0.5 * (c.plus_mm + c.minus_mm);
         nominal += sgn * c.nominal_mm;
         mean += sgn * (c.nominal_mm + center_offset);
         wc_half += half;
-        let v = (half / 3.0).powi(2);
+        let v = match c.dist_kind.as_str() {
+            "uniform" => half * half / 3.0,
+            "triangular" => half * half / 6.0,
+            "normal" | "" => (half / 3.0).powi(2),
+            other => {
+                return Err(format!(
+                    "{}: unsupported dist_kind {other:?} (expected normal/uniform/triangular)",
+                    c.name
+                ));
+            }
+        };
         total_var += v;
         vars.push((c.name.clone(), v));
     }
@@ -456,11 +480,25 @@ pub fn solve_linear_stackup(req: &LinearStackupRequest) -> Result<LinearStackupR
 pub fn audit_measurement_uncertainty(
     req: &UncertaintyRequest,
 ) -> Result<UncertaintyResponse, String> {
-    if req.tolerance_band_mm <= 0.0 || req.k_coverage <= 0.0 || req.min_tur <= 0.0 {
-        return Err("tolerance_band_mm, k_coverage, and min_tur must be > 0".to_string());
+    if !req.tolerance_band_mm.is_finite()
+        || !req.k_coverage.is_finite()
+        || !req.min_tur.is_finite()
+        || req.tolerance_band_mm <= 0.0
+        || req.k_coverage <= 0.0
+        || req.min_tur <= 0.0
+    {
+        return Err(
+            "tolerance_band_mm, k_coverage, and min_tur must be finite and > 0".to_string(),
+        );
     }
-    if req.resolution_mm < 0.0 || req.accuracy_mm < 0.0 || req.repeatability_std_mm < 0.0 {
-        return Err("resolution, accuracy, and repeatability cannot be negative".to_string());
+    if !req.resolution_mm.is_finite()
+        || !req.accuracy_mm.is_finite()
+        || !req.repeatability_std_mm.is_finite()
+        || req.resolution_mm < 0.0
+        || req.accuracy_mm < 0.0
+        || req.repeatability_std_mm < 0.0
+    {
+        return Err("resolution, accuracy, and repeatability must be finite and >= 0".to_string());
     }
     let u_res = req.resolution_mm / 12.0_f64.sqrt();
     let u_acc = req.accuracy_mm / 3.0_f64.sqrt();
@@ -496,6 +534,66 @@ pub fn audit_measurement_uncertainty(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linear_stackup_respects_dist_kind_and_rejects_nan() {
+        let uniform = solve_linear_stackup(&LinearStackupRequest {
+            contributors: vec![McContributor {
+                name: "u".into(),
+                nominal_mm: 10.0,
+                plus_mm: 0.3,
+                minus_mm: 0.3,
+                sign: 1,
+                dist_kind: "uniform".into(),
+            }],
+            rss_sigma_k: 3.0,
+            lsl: None,
+            usl: None,
+        })
+        .unwrap();
+        assert!((uniform.rss_sigma_mm - 0.3 / 3.0_f64.sqrt()).abs() < 1e-12);
+
+        let tri = solve_linear_stackup(&LinearStackupRequest {
+            contributors: vec![McContributor {
+                name: "t".into(),
+                nominal_mm: 10.0,
+                plus_mm: 0.3,
+                minus_mm: 0.3,
+                sign: 1,
+                dist_kind: "triangular".into(),
+            }],
+            rss_sigma_k: 3.0,
+            lsl: None,
+            usl: None,
+        })
+        .unwrap();
+        assert!((tri.rss_sigma_mm - 0.3 / 6.0_f64.sqrt()).abs() < 1e-12);
+
+        let bad = solve_linear_stackup(&LinearStackupRequest {
+            contributors: vec![McContributor {
+                name: "bad".into(),
+                nominal_mm: f64::NAN,
+                plus_mm: 0.1,
+                minus_mm: 0.1,
+                sign: 1,
+                dist_kind: "normal".into(),
+            }],
+            rss_sigma_k: 3.0,
+            lsl: None,
+            usl: None,
+        });
+        assert!(bad.is_err());
+
+        let bad_tur = audit_measurement_uncertainty(&UncertaintyRequest {
+            tolerance_band_mm: f64::NAN,
+            resolution_mm: 0.01,
+            accuracy_mm: 0.02,
+            repeatability_std_mm: 0.01,
+            k_coverage: 2.0,
+            min_tur: 4.0,
+        });
+        assert!(bad_tur.is_err());
+    }
 
     #[test]
     fn monte_carlo_matches_gaussian_and_is_bit_deterministic() {
