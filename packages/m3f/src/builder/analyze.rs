@@ -1297,10 +1297,28 @@ pub fn analyze_and_plan_build(
                         })
                     })
                     .collect()
-            } else if bridge_seal_bands.is_empty() {
-                detect_mesh_vlh_target_bands(&bed_mesh, lh, noz, &mat_key)
             } else {
-                Vec::new()
+                let mut auto_bands = detect_mesh_vlh_target_bands(&bed_mesh, lh, noz, &mat_key);
+                if !bridge_seal_bands.is_empty() && !auto_bands.is_empty() {
+                    auto_bands.retain(|b| {
+                        bridge_seal_bands
+                            .iter()
+                            .all(|&(lo, hi)| b.max_z_mm <= lo + 0.05 || b.min_z_mm >= hi - 0.05)
+                    });
+                    for &(lo, hi) in &bridge_seal_bands {
+                        if hi > lo + 0.05 {
+                            auto_bands.push(VlhTargetBand {
+                                min_z_mm: lo,
+                                max_z_mm: hi,
+                                target_layer_height_mm: lh,
+                                locked: true,
+                                label: "bridge_seal_lock".into(),
+                            });
+                        }
+                    }
+                    auto_bands.sort_by(|a, b| a.min_z_mm.total_cmp(&b.min_z_mm));
+                }
+                auto_bands
             };
             if !vlh_targets.is_empty() {
                 let mut vp = VlhSmoothingParams::defaults_for(&mat_key, noz, dims[2]);
@@ -1772,18 +1790,34 @@ pub fn analyze_and_plan_build(
     let close_aux_fan_layers = close_fan_layers.max(final_airflow.close_aux_fan_first_layers);
     let aux_fan_full_layer = full_fan_layer.max(final_airflow.aux_fan_full_speed_layer);
     let fan_cooling_layer_time_s = if fil_type.contains("PETG") { 15 } else { 12 };
-    let pa_k = if mat_key == "bambu_petg_cf" {
+    let bm_opt = crate::physics::materials::lookup_benchmark_defaults(&fil_type);
+    let pa_k = if let Some(bm) = bm_opt {
+        bm.pressure_advance_k
+    } else if mat_prof.is_elastomer {
+        // Must stay inside PA_K_WINDOW_ELASTOMER [0.040, 0.160] so generated TPU 3MFs pass PA-01.
+        0.060
+    } else if mat_key == "bambu_petg_cf" {
         0.027
     } else if mat_key == "polymaker_petg" {
         0.024
     } else {
         0.020
     };
-    let shrink_xy = match fil_type.as_str() {
-        "PETG-CF" => "99.7%".to_string(),
-        "ABS" | "ASA" => "99.5%".to_string(),
-        "PA" | "PA-CF" => "99.6%".to_string(),
-        _ => "100%".to_string(),
+    let shrink_xy = if let Some(bm) = bm_opt {
+        if (bm.shrink_xy_pct - 100.0).abs() < 1e-6 {
+            "100%".to_string()
+        } else {
+            format!("{:.1}%", bm.shrink_xy_pct)
+        }
+    } else {
+        match fil_type.as_str() {
+            "PETG-CF" => "99.7%".to_string(),
+            "PLA-CF" => "99.8%".to_string(),
+            "ABS" | "ASA" => "99.5%".to_string(),
+            "PC" => "99.4%".to_string(),
+            "PA" | "PA-CF" | "PA6-CF" | "PPA-CF" => "99.6%".to_string(),
+            _ => "100%".to_string(),
+        }
     };
 
     let filament = DerivedFilamentPlan {
