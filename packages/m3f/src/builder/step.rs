@@ -46,12 +46,26 @@ const MAX_PATCH_LOOP_VERTS: usize = 1024;
 #[must_use]
 pub fn detect_step_length_scale_to_mm(step_text: &str) -> (f64, &'static str) {
     let up = step_text.to_ascii_uppercase();
-    // Check imperial conversion-based units first (they also reference an SI_UNIT for their conversion factor)
-    if up.contains("CONVERSION_BASED_UNIT") {
-        if up.contains("'INCH'") || up.contains("'IN'") {
+    // Scope imperial conversion-based unit detection strictly to the owning
+    // CONVERSION_BASED_UNIT statement so unrelated labels (e.g. `'IN'` on a part name)
+    // or angular conversion units cannot mis-scale millimeter geometry by 25.4x.
+    for stmt in up.split(';') {
+        if !stmt.contains("CONVERSION_BASED_UNIT") {
+            continue;
+        }
+        // Skip explicitly non-length conversion units (e.g. degree/radian/mass) so unrelated
+        // conversion labels can never mis-scale millimeter coordinates by 25.4x.
+        if stmt.contains("PLANE_ANGLE_UNIT")
+            || stmt.contains("SOLID_ANGLE_UNIT")
+            || stmt.contains("MASS_UNIT")
+            || stmt.contains("TIME_UNIT")
+        {
+            continue;
+        }
+        if stmt.contains("'INCH'") || stmt.contains("'IN'") || stmt.contains("'INCHES'") {
             return (25.4, "inch");
         }
-        if up.contains("'FOOT'") || up.contains("'FT'") {
+        if stmt.contains("'FOOT'") || stmt.contains("'FT'") || stmt.contains("'FEET'") {
             return (304.8, "foot");
         }
     }
@@ -3008,6 +3022,12 @@ mod tests {
                 "ISO-10303-21;DATA;#1=CONVERSION_BASED_UNIT('INCH',#2);ENDSEC;"
             ),
             (25.4, "inch")
+        );
+        assert_eq!(
+            detect_step_length_scale_to_mm(
+                "ISO-10303-21;DATA;#1=(CONVERSION_BASED_UNIT('DEGREE',#2)NAMED_UNIT(#3)PLANE_ANGLE_UNIT());#4=PRODUCT('IN','IN','',(#5));#6=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));ENDSEC;"
+            ),
+            (1.0, "mm")
         );
     }
 
