@@ -328,6 +328,8 @@ pub struct BambuFullAuditReport {
     pub config_roundtrip: Option<BambuConfigRoundtripReport>,
     pub archive_sha256: String,
     pub slicer_version: String,
+    #[serde(default)]
+    pub fix_actions: Vec<crate::rules::fix_actions::FixAction>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2402,6 +2404,8 @@ pub fn audit_bambu_3mf_with_cli_ttl(
         .map(|p| p.slicer_version.clone())
         .unwrap_or_default();
     let passed = all_failures.is_empty();
+    let fix_actions =
+        crate::rules::fix_actions::build_fix_actions(&all_failures, &static_rep.surface_warnings);
 
     Ok(BambuFullAuditReport {
         static_report: static_rep,
@@ -2411,6 +2415,7 @@ pub fn audit_bambu_3mf_with_cli_ttl(
         config_roundtrip: roundtrip_rep,
         archive_sha256,
         slicer_version,
+        fix_actions,
     })
 }
 

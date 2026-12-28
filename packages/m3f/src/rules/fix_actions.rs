@@ -16,17 +16,107 @@ pub struct FixAction {
     pub physics_basis: String,
     pub severity: String,
     pub auto_applicable: bool,
+    #[serde(default)]
+    pub feedback_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cad_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_scope: Option<String>,
 }
 
 static GATE_RE: OnceLock<Regex> = OnceLock::new();
+static PLATE_SCOPE_RE: OnceLock<Regex> = OnceLock::new();
+static OBJ_SCOPE_RE: OnceLock<Regex> = OnceLock::new();
+static Z_SCOPE_RE: OnceLock<Regex> = OnceLock::new();
 
 fn gate_re() -> &'static Regex {
     GATE_RE.get_or_init(|| {
         Regex::new(
-            r"\b((?:AIRDUCT|BYOBJ|PLW|MMU|SUP|ARC|TML|HULL|EFC|SMF|VFA|PA|WRP|TIP|MLT|LAY|DIM|CFN|PRV|SPD|OHC|ILA|DLM|TSP|BSP|BTM|IRN|VLH|SCARF-VLH|SCARF-CF|BRG-DWELL|BRG|SC|STR|AST|RPL|SRF|CHD|CHAMBER|HDT|CUSTOM-TDS|ENUM|HSI|NOZ)(?:-[A-Za-z0-9]+)*)\b",
+            r"\b((?:AIRDUCT|BYOBJ|PLW|MMU|SUP|ARC|TML|HULL|EFC|SMF|VFA|PA|WRP|TIP|MLT|LAY|DIM|CFN|PRV|SPD|OHC|ILA|DLM|TSP|BSP|BTM|IRN|VLH|SCARF-VLH|SCARF-CF|BRG-DWELL|BRG|SC|STR|AST|RPL|SRF|CHD|CHAMBER|HDT|CUSTOM-TDS|ENUM|HSI|NOZ|GUI-SLOT|STK-CATALOG|ROUNDTRIP|MESH|ZIP|OPC)(?:-[A-Za-z0-9]+)*)\b",
         )
         .expect("static gate regex is valid")
     })
+}
+
+fn infer_target_scope(msg: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    let plate_re = PLATE_SCOPE_RE
+        .get_or_init(|| Regex::new(r"(?:盘\s*|plate[=_ ]+)(\d+)").expect("valid plate regex"));
+    if let Some(c) = plate_re.captures(msg).and_then(|c| c.get(1)) {
+        parts.push(format!("plate={}", c.as_str()));
+    }
+    let obj_re = OBJ_SCOPE_RE.get_or_init(|| {
+        Regex::new(r"(?:object_id[=_ ]+|oid[=_ ]+)(\d+)").expect("valid obj regex")
+    });
+    if let Some(c) = obj_re.captures(msg).and_then(|c| c.get(1)) {
+        parts.push(format!("object_id={}", c.as_str()));
+    }
+    let z_re = Z_SCOPE_RE.get_or_init(|| {
+        Regex::new(r"(?i)z\s*=\s*(\d+(?:\.\d+)?)\s*(?:\.\.|-|~|to)\s*(\d+(?:\.\d+)?)")
+            .expect("valid z-band regex")
+    });
+    if let Some(caps) = z_re.captures(msg)
+        && let (Some(z0), Some(z1)) = (caps.get(1), caps.get(2))
+    {
+        parts.push(format!("z={}..{}", z0.as_str(), z1.as_str()));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(","))
+    }
+}
+
+fn classify_feedback(gate_id: &str, auto_applicable: bool) -> (&'static str, Option<&'static str>) {
+    match gate_id {
+        "HSI-02" => ("geometry_feedback", Some("resize_bore_to_heatset_pilot_mm")),
+        "HSI-03" => (
+            "geometry_feedback",
+            Some("increase_bore_depth_or_backing_mm"),
+        ),
+        "HSI-04" => ("geometry_feedback", Some("increase_boss_outer_diameter_mm")),
+        "HSI-06" => (
+            "geometry_feedback",
+            Some("replace_self_tap_with_heatset_insert"),
+        ),
+        "DLM-01" | "DLM-02" => (
+            "geometry_feedback",
+            Some("add_step_fillet_or_reduce_span_mm"),
+        ),
+        "STR-07" | "MESH" => (
+            "geometry_feedback",
+            Some("repair_non_manifold_or_floating_mesh"),
+        ),
+        "CHD-01" | "CHD-02" | "CHD-03" | "CHD-04" | "CHD-05" | "CHD-06" => {
+            ("process_override", None)
+        }
+        "LAY-01" | "LAY-02" | "LAY-03" | "LAY-04" | "LAY-05" | "LAY-06" => {
+            ("carrier_sync", Some("repack_plate_layout_mm"))
+        }
+        "CFN-01" | "CHAMBER-01" | "CHAMBER-02" | "HDT-01" => ("hardware_spec", None),
+        "PRV-01" | "PRV-02" | "PRV-03" | "PRV-04" | "PRV-05" | "PRV-06" | "ENUM-02"
+        | "ROUNDTRIP" | "GUI-SLOT" => ("carrier_sync", None),
+        "CUSTOM-TDS-01" | "CUSTOM-TDS-02" | "STK-CATALOG" => ("workflow", None),
+        "WRP-01" | "WRP-02" | "WRP-03" | "WRP-04" => {
+            if auto_applicable {
+                ("process_override", None)
+            } else {
+                (
+                    "geometry_feedback",
+                    Some("add_chamfer_or_reduce_footprint_mm"),
+                )
+            }
+        }
+        _ if gate_id.starts_with("HSI-") && !auto_applicable => {
+            ("geometry_feedback", Some("revise_fastener_geometry_mm"))
+        }
+        _ if gate_id.starts_with("STR-07") || gate_id.starts_with("MESH-") => {
+            ("geometry_feedback", Some("repair_mesh_topology"))
+        }
+        _ if gate_id.starts_with("ZIP-") || gate_id.starts_with("OPC-") => ("carrier_sync", None),
+        _ if auto_applicable => ("process_override", None),
+        _ => ("workflow", None),
+    }
 }
 
 fn infer_carrier(msg: &str) -> &'static str {
@@ -421,13 +511,6 @@ const FIX_RULES: &[(&str, &str, &str, &str, bool)] = &[
         true,
     ),
     (
-        "HSI-01",
-        "Metadata/hardware_kit_fasteners.config (insert_code)",
-        "使用实库 HEATSET_INSERT_CATALOG 滚花黄铜热熔螺母规格 (M2/M2.5/M3/M4/M5/M6) 并声明数量与安装方式",
-        "实库热熔螺母选型唯一真源约束",
-        true,
-    ),
-    (
         "HSI-02",
         "CAD 螺丝底孔直径 (pilot_hole_d_mm)",
         "禁止螺丝直接自攻塑料: 将盲端螺丝孔改为实库热熔螺母标准底孔 (如 M3*4*4 -> Ø3.60 mm, M2*3*3.5 -> Ø3.15 mm) 并优先反向反拉",
@@ -479,14 +562,14 @@ const FIX_RULES: &[(&str, &str, &str, &str, bool)] = &[
     (
         "VLH-SMOOTH-01",
         "layer_config_ranges.xml (layer_height curve)",
-        "运行 `m3f solve vlh-smooth` 插入余弦平滑过渡层高 (如 0.20->0.18->0.16->0.14->0.12 mm), 相邻跳变比 <= 1.28x 且 |ΔH| <= 0.035 mm",
+        "运行 `m3f solve vlh-smooth` 插入余弦平滑过渡层高 (如 0.20->0.18->0.16->0.14->0.12 mm), 相邻跳变比 <= 1.28x 且 |ΔH| <= 0.040 mm",
         "变层高流率与表面光泽连续性平滑方程",
         true,
     ),
     (
         "VLH-SMOOTH-02",
         "layer_config_ranges.xml (outer_wall_speed / outer_wall_line_width)",
-        "在变层高过渡区间同步平滑外墙速度 (|ΔV| <= 16 mm/s) 与线宽 (|ΔW| <= 0.055 mm), 消除色带与刮料",
+        "在变层高过渡区间同步平滑外墙速度 (|ΔV| <= 16 mm/s) 与线宽 (|ΔW| <= 0.050 mm), 消除色带与刮料",
         "喷嘴背压与外墙光泽连续过渡约束",
         true,
     ),
@@ -532,6 +615,251 @@ const FIX_RULES: &[(&str, &str, &str, &str, bool)] = &[
         "双载体零漂移一致性",
         true,
     ),
+    (
+        "AST-01",
+        "retraction_length / retract_when_changing_layer / wipe",
+        "开启换层回抽、擦料 wipe='1' 并按材料窗口标定 retraction_length, 禁止关闭长空移回抽",
+        "热熔丝拉丝与挂珠抑制物理窗口",
+        true,
+    ),
+    (
+        "BRG-FLOW",
+        "bridge_flow",
+        "将 bridge_flow 锁入窄锁丝安全窗 (PETG-CF 0.90~0.95 / PLA 0.95~1.00), 严禁过挤拖垂",
+        "悬空桥接拉伸张力与截面积守恒方程",
+        true,
+    ),
+    (
+        "BRG-SPEED",
+        "bridge_speed",
+        "锁 bridge_speed <= 15 mm/s (推荐 10 mm/s) 并冻结封印层提速",
+        "悬空丝散热定型时间与下垂挠度耦合约束",
+        true,
+    ),
+    (
+        "BRG-THICK",
+        "thick_bridges",
+        "关闭 thick_bridges='0', 使用受控窄锁丝多层桥接封印",
+        "厚桥过度挤出易触头挂料并破坏尺寸精度",
+        true,
+    ),
+    (
+        "BRG-THIN-LAYER",
+        "layer_config_ranges.xml (bridge layer_height)",
+        "桥接层与后继 2 层封印带禁止落入超薄层高 (< 0.14 mm), 防止薄桥断裂与刮头",
+        "悬空桥丝宽高比与冷芯断裂极限",
+        true,
+    ),
+    (
+        "CHAMBER-01",
+        "enclosure_state / chamber_temperatures",
+        "按耗材玻璃化与收缩特性配置封箱/外排/腔温目标, 低 Tg 料禁高温闷仓蠕变",
+        "仓温热蠕变与高收缩翘曲热管理窗口",
+        false,
+    ),
+    (
+        "CHD-01",
+        "inner_outer_wall_order / overhang_speed / initial_layer_speed",
+        "内凹圆孔区保持 inner-outer 墙序并降低圆弧切向速度至抽弦安全裕度 SF >= 1.5",
+        "内凹圆弧熔丝环向拉应力防抽弦方程",
+        true,
+    ),
+    (
+        "CUSTOM-TDS-01",
+        "print_readiness.json (custom_tds)",
+        "补齐自定义耗材 TDS 喷嘴/热床/HDT/MVS 参数或改用官方预置卡",
+        "未知热物性耗材 fail-closed 禁盲打",
+        false,
+    ),
+    (
+        "CUSTOM-TDS-02",
+        "filament_max_volumetric_speed",
+        "将 MVS 降至自定义 TDS 申报上限以内并执行 Flow/PA 实测校准",
+        "高流速欠熔与挤出机打滑保护",
+        true,
+    ),
+    (
+        "DIM-01",
+        "layer_height / filament_shrink_xy",
+        "精密配合或螺纹特征收紧层高并启用材料实测 XY 收缩补偿",
+        "尺寸公差堆栈与台阶误差控制",
+        true,
+    ),
+    (
+        "DLM-01",
+        "CAD 台阶圆角 / 跨距 / wall_loops",
+        "在突变台阶根部增加过渡圆角 R >= 0.8 mm 或缩短悬臂跨距, 同步提高层间温度与减少冷却",
+        "热弹层间剥离应力集中 Kt 抑制方程",
+        false,
+    ),
+    (
+        "HDT-01",
+        "material_selection / service_temp_c",
+        "所选材料官方 HDT 低于服役温度, 请切换更高耐温材料 (如 PETG-CF / ABS / ASA / PA-CF)",
+        "热变形温度安全裕度防服役软化",
+        false,
+    ),
+    (
+        "ILA-01",
+        "nozzle_temp / fan_max_speed / volumetric_flow",
+        "提高熔体出口温度、压低常规层风扇并钳位流速以消除 Graetz 冷芯, 保证自然出仓愈合比 Dh 达标",
+        "Graetz–Hausen 冷芯温降与 Wool–O'Connor 界面愈合方程",
+        true,
+    ),
+    (
+        "IRN-03",
+        "ironing_type / material_id",
+        "短纤增强 (CF) 或窄薄特征严禁开启熨烫, 请置 ironing_type='no ironing'",
+        "纤维磨蚀与局部过热重熔塌陷保护",
+        true,
+    ),
+    (
+        "LAY-01",
+        "model_settings.config (plater coordinates)",
+        "按 compute_bambu_plate_centers 网格公式重排各盘坐标, 避开 bed_exclude_area 与左风道冲刷区",
+        "热床越界、碰撞与非对称风场保护",
+        true,
+    ),
+    (
+        "MLT-01",
+        "slow_down_layer_time",
+        "提高 slow_down_layer_time 以保证小截面积热充分散热, 防层间塌陷融化",
+        "最小层时间热积聚控制",
+        true,
+    ),
+    (
+        "OHC-01",
+        "overhang_fan_speed / overhang_fan_threshold / overhang_speed",
+        "按悬垂瞬态冷却耦合预算锁风扇与分段降速, 开启 detect_overhang_wall='1'",
+        "悬垂凝固时间与热翘曲耦合方程",
+        true,
+    ),
+    (
+        "PRV-01",
+        "Metadata/hardware_kit_provenance.json",
+        "重新由确定性构建流水线生成 3MF 与溯源指纹, 严禁 GUI 脏回存绕过门禁",
+        "产物与参数真源 SHA-256 防篡改锁定",
+        true,
+    ),
+    (
+        "RPL-01",
+        "initial_layer_flow_ratio / initial_layer_speed",
+        "按闭式首层流量方程调整首层流量与速度, 消除首层挤压波浪纹与过挤铲料",
+        "首层圆角矩形间隙湿润与溢料抑制",
+        true,
+    ),
+    (
+        "SC-01",
+        "seam_slope_type / seam_slope_start_height / seam_slope_steps / scarf_joint_flow_ratio",
+        "按 120° 决策树与四方程闭式推导重设斜接缝斜率、步长、起始层与流量, 保持多载体一致",
+        "隐形斜接缝接缝熔合与外壁平顺约束",
+        true,
+    ),
+    (
+        "SPD-01",
+        "outer_wall_speed / outer_wall_accel / internal_mvs_ratio",
+        "将外墙速度/加速度与内部流速钳位至 SafeSpeedBudget 安全包络以内",
+        "质量一等公民无振纹安全提速边界",
+        true,
+    ),
+    (
+        "SRF-01",
+        "top_surface_flow_ratio / top_surface_speed",
+        "收紧顶面有效流量与速度, 消除过挤拖痕与表面粗糙度劣化",
+        "顶面平滑光泽与零刮痕预算",
+        true,
+    ),
+    (
+        "STR-01",
+        "wall_loops / sparse_infill_pattern / top_shell_layers",
+        "满足最小壁厚圈数、禁用交叉填充 (改 gyroid/alignedrectilinear/cubic) 并保顶底实心壳厚",
+        "结构承载刚度与防撞刀强度基线",
+        true,
+    ),
+    (
+        "STR-07",
+        "CAD 网格拓扑 (watertight / normals / floating shells)",
+        "在源 CAD/msh repair 修复非流形边、翻转法向、退化面或悬空浮岛壳体后重新导出",
+        "双零流形与正体积拓扑有效性门禁",
+        false,
+    ),
+    (
+        "TIP-01",
+        "brim_type / outer_wall_accel / travel_accel",
+        "高瘦件 (H/D_eq > 4.5) 降低加速度或显式启用外裙边/底托支撑面积",
+        "倾覆力矩与热床粘附稳态安全系数",
+        true,
+    ),
+    (
+        "TSP-01",
+        "top_surface_pattern / top_one_wall_type",
+        "仅 R1 窄圆环与合格 R1+D1 轴对称杯盖用对象级 concentric, 宽面/矩形/熨烫件锁 monotonic",
+        "顶面环向增强与短折返铲料抑制决策树",
+        true,
+    ),
+    (
+        "BSP-01",
+        "bottom_surface_pattern",
+        "悬空底与宽底锁 monotonic, 仅纯贴床窄圆环 B-R1 可用对象级 concentric",
+        "底面防悬空剥离与圆心料豆抑制决策树",
+        true,
+    ),
+    (
+        "VLH-OWQ-01",
+        "layer_config_ranges.xml (outer_wall_speed)",
+        "按层高比例降低薄层外墙速度, 抑制外墙流速突跃造成的亮度色带",
+        "外墙体积流率连续性与表面光泽一致性",
+        true,
+    ),
+    (
+        "WRP-01",
+        "bed_temperature / aux_fan / enclosure / CAD bottom chamfer",
+        "关闭首层与主体辅助冷风、保热床恒温与封箱, 大跨距高收缩件增加底面破棱倒角或减小底面积",
+        "热收缩应力与热床剥离临界判据",
+        false,
+    ),
+    (
+        "GUI-SLOT",
+        "Metadata/project_settings.config (filament_settings_id)",
+        "使用短预设名与标准系统基类继承, 确保 Bambu Studio GUI 开箱即识别对应耗材槽",
+        "双端 GUI 槽位解析一致性",
+        true,
+    ),
+    (
+        "STK-CATALOG",
+        "filament_stock_key / FILAMENT_STOCK_CATALOG",
+        "正式交付包仅允许选用实库 5 卷已入库耗材 (PETG-CF / Polymaker PETG)",
+        "仓内实库耗材零越权约束",
+        false,
+    ),
+    (
+        "ROUNDTRIP",
+        "Metadata/project_settings.config",
+        "消除被 Bambu Studio CLI 静默丢弃或替换的废弃/非法键名, 确保配置往返 0/0",
+        "切片器配置保真度闭环",
+        true,
+    ),
+    (
+        "MESH",
+        "3D/Objects/*.model",
+        "修复 3MF 内嵌网格开放边、非流形边或负体积壳体后重打包",
+        "3MF 网格拓扑完好性门禁",
+        false,
+    ),
+    (
+        "ZIP",
+        "3MF ZIP archive",
+        "经 `m3f build` 重新生成符合 Core 1.3 与解压上限的安全 ZIP 归档",
+        "归档完整性与防解压炸弹门禁",
+        true,
+    ),
+    (
+        "OPC",
+        "_rels/.rels / [Content_Types].xml",
+        "修复悬空关系引用与缺失 Content_Types MIME 声明",
+        "OPC 3MF 双端互通契约",
+        true,
+    ),
 ];
 
 pub fn build_fix_actions(failures: &[String], warnings: &[String]) -> Vec<FixAction> {
@@ -540,34 +868,37 @@ pub fn build_fix_actions(failures: &[String], warnings: &[String]) -> Vec<FixAct
     let mut seen: BTreeSet<(String, String, String)> = BTreeSet::new();
 
     let mut emit = |msg: &str, severity: &str| {
-        let Some(caps) = re.captures(msg) else {
-            return;
-        };
-        let Some(m) = caps.get(1) else {
-            return;
-        };
-        let gid = m.as_str();
-        let matched = FIX_RULES
-            .iter()
-            .find(|r| r.0 == gid)
-            .or_else(|| FIX_RULES.iter().find(|r| gid.starts_with(r.0)));
-        let Some(&(rule_gid, param, rec, basis, auto_ok)) = matched else {
-            return;
-        };
         let carrier = infer_carrier(msg);
-        let dedup = (rule_gid.to_string(), carrier.to_string(), param.to_string());
-        if !seen.insert(dedup) {
-            return;
+        for caps in re.captures_iter(msg) {
+            let Some(m) = caps.get(1) else {
+                continue;
+            };
+            let gid = m.as_str();
+            let matched = FIX_RULES
+                .iter()
+                .find(|r| r.0 == gid)
+                .or_else(|| FIX_RULES.iter().find(|r| gid.starts_with(r.0)));
+            let Some(&(rule_gid, param, rec, basis, auto_ok)) = matched else {
+                continue;
+            };
+            let dedup = (rule_gid.to_string(), carrier.to_string(), param.to_string());
+            if !seen.insert(dedup) {
+                continue;
+            }
+            let (fb_kind, cad_act) = classify_feedback(rule_gid, auto_ok);
+            actions.push(FixAction {
+                gate_id: rule_gid.to_string(),
+                carrier: carrier.to_string(),
+                parameter: param.to_string(),
+                recommended_value: rec.to_string(),
+                physics_basis: basis.to_string(),
+                severity: severity.to_string(),
+                auto_applicable: auto_ok,
+                feedback_kind: fb_kind.to_string(),
+                cad_action: cad_act.map(str::to_string),
+                target_scope: infer_target_scope(msg),
+            });
         }
-        actions.push(FixAction {
-            gate_id: rule_gid.to_string(),
-            carrier: carrier.to_string(),
-            parameter: param.to_string(),
-            recommended_value: rec.to_string(),
-            physics_basis: basis.to_string(),
-            severity: severity.to_string(),
-            auto_applicable: auto_ok,
-        });
     };
 
     for f in failures {
@@ -577,4 +908,37 @@ pub fn build_fix_actions(failures: &[String], warnings: &[String]) -> Vec<FixAct
         emit(w, "warning");
     }
     actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fix_actions_extract_multiple_gates_classify_geometry_and_scope() {
+        let fails = vec![
+            "盘 2 object_id=7 HSI-04 热熔柱壁厚不足且 DLM-01 z=1.2..3.6 台阶应力集中".to_string(),
+            "VLH-SMOOTH-01 跳变超限".to_string(),
+            "HSI-01 缺少声明".to_string(),
+        ];
+        let acts = build_fix_actions(&fails, &[]);
+        assert_eq!(acts.len(), 4);
+        let hsi04 = acts.iter().find(|a| a.gate_id == "HSI-04").unwrap();
+        assert_eq!(hsi04.feedback_kind, "geometry_feedback");
+        assert_eq!(
+            hsi04.cad_action.as_deref(),
+            Some("increase_boss_outer_diameter_mm")
+        );
+        assert_eq!(
+            hsi04.target_scope.as_deref(),
+            Some("plate=2,object_id=7,z=1.2..3.6")
+        );
+        let dlm01 = acts.iter().find(|a| a.gate_id == "DLM-01").unwrap();
+        assert_eq!(dlm01.feedback_kind, "geometry_feedback");
+        let vlh = acts.iter().find(|a| a.gate_id == "VLH-SMOOTH-01").unwrap();
+        assert!(vlh.recommended_value.contains("0.040"));
+        assert_eq!(vlh.feedback_kind, "process_override");
+        let hsi01_count = FIX_RULES.iter().filter(|r| r.0 == "HSI-01").count();
+        assert_eq!(hsi01_count, 1, "HSI-01 must not be duplicated in FIX_RULES");
+    }
 }

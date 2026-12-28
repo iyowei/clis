@@ -241,6 +241,8 @@ pub struct BambuStaticAuditReport {
     pub top_surface_pattern_passed: bool,
     #[serde(default)]
     pub surface_warnings: Vec<String>,
+    #[serde(default)]
+    pub fix_actions: Vec<crate::rules::fix_actions::FixAction>,
 }
 
 pub fn default_bambu_system_filaments_dir() -> Option<PathBuf> {
@@ -1180,6 +1182,7 @@ pub(crate) fn audit_bambu_3mf_static_bytes_with_seal(
             } else {
                 vec![format!("严格 XML/3MF 解析失败: {exc}")]
             };
+            let err_actions = crate::rules::fix_actions::build_fix_actions(&err_list, &[]);
             return Ok(BambuStaticAuditReport {
                 archive_path: archive_path.to_path_buf(),
                 plate_ids: Vec::new(),
@@ -1228,6 +1231,7 @@ pub(crate) fn audit_bambu_3mf_static_bytes_with_seal(
                 min_ila_ratio: None,
                 top_surface_pattern_passed: true,
                 surface_warnings: Vec::new(),
+                fix_actions: err_actions,
             });
         }
     };
@@ -9342,6 +9346,7 @@ pub(crate) fn audit_bambu_3mf_static_bytes_with_seal(
     }
 
     let passed = failures.is_empty();
+    let fix_actions = crate::rules::fix_actions::build_fix_actions(&failures, &surface_warnings);
     Ok(BambuStaticAuditReport {
         archive_path: archive_path.to_path_buf(),
         plate_ids,
@@ -9394,6 +9399,7 @@ pub(crate) fn audit_bambu_3mf_static_bytes_with_seal(
         min_ila_ratio: six_rep.min_ila_ratio,
         top_surface_pattern_passed: six_rep.top_surface_pattern_passed,
         surface_warnings,
+        fix_actions,
     })
 }
 
