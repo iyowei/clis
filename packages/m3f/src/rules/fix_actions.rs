@@ -32,7 +32,7 @@ static Z_SCOPE_RE: OnceLock<Regex> = OnceLock::new();
 fn gate_re() -> &'static Regex {
     GATE_RE.get_or_init(|| {
         Regex::new(
-            r"\b((?:AIRDUCT|BYOBJ|PLW|MMU|SUP|ARC|TML|HULL|EFC|SMF|VFA|PA|WRP|TIP|MLT|LAY|DIM|CFN|PRV|SPD|OHC|ILA|DLM|TSP|BSP|BTM|IRN|VLH|SCARF-VLH|SCARF-CF|BRG-DWELL|BRG|SC|STR|AST|RPL|SRF|CHD|CHAMBER|HDT|CUSTOM-TDS|ENUM|HSI|NOZ|GUI-SLOT|STK-CATALOG|ROUNDTRIP|MESH|ZIP|OPC)(?:-[A-Za-z0-9]+)*)\b",
+            r"\b((?:AIRDUCT|BYOBJ|PLW|MMU|SUP|ARC|TML|HULL|EFC|SMF|VFA|PA|WRP|TIP|MLT|LAY|DIM|CFN|PRV|SPD|OHC|ILA|DLM|TSP|BSP|BTM|IRN|VLH|SCARF-STICKY-IW|SCARF-VLH|SCARF-CF|WALL-PACK|BRG-DWELL|BRG|SC|STR|AST|RPL|SRF|CHD|CHAMBER|HDT|CUSTOM-TDS|ENUM|HSI|NOZ|GUI-SLOT|STK-CATALOG|ROUNDTRIP|MESH|ZIP|OPC)(?:-[A-Za-z0-9]+)*)\b",
         )
         .expect("static gate regex is valid")
     })
@@ -261,7 +261,7 @@ const FIX_RULES: &[(&str, &str, &str, &str, bool)] = &[
     (
         "AST-07",
         "retraction_minimum_travel / retract_lift_above",
-        "高粘附料设 retraction_minimum_travel ∈ [1.0, 3.0] mm (推荐 1.0 mm 兼顾零未抬升跨外墙) 且 retract_lift_above <= 0.60 mm (推荐 0.0 mm 全高启用 Z-hop)",
+        "高粘附料设 retraction_minimum_travel ∈ [0.80, 3.0] mm (高粘附料须 <= 0.80 mm 以满足 NOZ-02e, 即锁定 0.80 mm) 且 retract_lift_above <= 0.40 mm (推荐 0.0 mm 全高启用 Z-hop)",
         "相邻壁距 (>0.5mm) 防高频擦嘴震荡 × 细槽防未抬升跨外墙耦合窗 + 全高 Z-hop 零盲区",
         true,
     ),
@@ -590,8 +590,71 @@ const FIX_RULES: &[(&str, &str, &str, &str, bool)] = &[
     (
         "SC-12",
         "seam_slope_steps (thin VLH band)",
-        "碳纤薄层降低 seam_slope_steps (如 0.12 mm 用 10 步) 使单步抬升 Δz >= 7.5 μm, 防止平底喷嘴刨碎碳纤颗粒",
+        "碳纤全层高降低 seam_slope_steps (如 0.16 mm <= 15 步, 0.12 mm <= 11 步) 使单步抬升 Δz >= 7.5 μm 且 ΔL >= 0.95 mm",
         "碳纤直径相对斜坡步进清隙防刨约束",
+        true,
+    ),
+    (
+        "SC-13",
+        "seam_slope_inner_walls / seam_slope_steps",
+        "高粘附/CF 盘实切 inner_wall_scarf_len_m <= 0.50 m 且 <= 2.0%，outer_scarf_median_step_mm >= 0.95 mm",
+        "实切内墙零刨削与外墙防碎步验收",
+        true,
+    ),
+    (
+        "SCARF-STICKY-IW-01",
+        "seam_slope_inner_walls",
+        "高粘附材料 (PETG/PETG-CF/PETG-GF/TPU) 全层高设为 seam_slope_inner_walls='0'",
+        "高粘料内墙斜接缝碳纤刨削堆料根治",
+        true,
+    ),
+    (
+        "VLH-ZMAX-01",
+        "layer_config_ranges.xml (max_z / span)",
+        "所有 LCR max_z <= 对象床高 z_max + 0.15 mm，非锁定段厚度 >= 1.8 * H",
+        "防止世界坐标误传顶缘反向拉粗与亚层薄片",
+        true,
+    ),
+    (
+        "VLH-LHP-01",
+        "Metadata/layer_heights_profile.txt + layer_config_ranges.xml",
+        "高粘附对象默认使用 CoupledLcrOnly；若含 layer_heights_profile.txt 必须配齐同步钳位线宽/速度的 LCR 包络",
+        "防止切片器变层高样条绕过工艺包络",
+        true,
+    ),
+    (
+        "VLH-W-GC-01",
+        "wall_distribution_count / detect_narrow_internal_solid_infill",
+        "高粘附薄层对象设 wall_distribution_count=1 且 detect_narrow_internal_solid_infill=0，压低实切 W/H>4.0 至 <= 0.05 m",
+        "防止 Arachne 与窄实心绕过 VLH-W-01 吹爆线宽",
+        true,
+    ),
+    (
+        "WALL-PACK-01",
+        "wall_distribution_count / detect_narrow_internal_solid_infill",
+        "高粘附薄层 VLH 对象设为 wall_distribution_count='1' 且 detect_narrow_internal_solid_infill='0'",
+        "抑制薄层多圈联合膨胀与窄实心超宽挤出",
+        true,
+    ),
+    (
+        "OHC-06",
+        "overhang_1_4_speed / no_slow_down_for_cooling_on_outwalls",
+        "高粘附大悬垂 (>30°>=100 mm²) 设 overhang_1_4_speed<=40 (建议 35) 且关闭所在槽 no_slow_down_for_cooling_on_outwalls",
+        "大悬垂件外墙冷却降速与防卷边耦合",
+        true,
+    ),
+    (
+        "NOZ-02e",
+        "retract_lift_above / retraction_minimum_travel",
+        "高粘附全槽设 retract_lift_above <= 0.40 mm 且 retraction_minimum_travel <= 0.80 mm",
+        "消除低空及短距空移跳过回抽与 Z-hop 擦刮粘料",
+        true,
+    ),
+    (
+        "NOZ-05",
+        "inner_wall_speed / wall_loops / wipe",
+        "过夜长耗时盘 (>=6h 或 >=500层) 控 inner_wall_q_p95 <= 0.80*MVS、q>0.82*MVS <= 2%、wipe_per_layer_p95 <= 20",
+        "过夜累积剪切热负荷与频繁回抽擦嘴风险控制",
         true,
     ),
     (

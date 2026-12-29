@@ -10,13 +10,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::archive::mesh_3mf::MeshData;
 use crate::geometry::geom_common::{cross3, norm3, sub3};
-use crate::physics::materials::{calc_rounded_rect_spacing, get_material_profile};
+use crate::physics::materials::{
+    MetalStickiness, calc_rounded_rect_spacing, classify_material_metal_stickiness,
+    get_material_profile,
+};
 use crate::physics::mechanics_speed::{
-    SafeSpeedParams, calc_vlh_min_safe_layer_height_mm, calc_vlh_scarf_clearance_override,
-    calc_vlh_squeeze_speed_cap, calc_vlh_thin_layer_widths, get_safe_speed_material_spec,
+    SafeSpeedParams, calc_continuous_squeeze_speed_cap, calc_vlh_min_safe_layer_height_mm,
+    calc_vlh_scarf_clearance_override, calc_vlh_thin_layer_widths, get_safe_speed_material_spec,
     solve_safe_speed_budget,
 };
-use crate::physics::{VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO, require_finite, round_n};
+use crate::physics::{
+    SCARF_NOZZLE_FLAT_WIDTH_04MM_MM, SEAM_SCARF_MIN_STEP_LENGTH_MM, require_finite, round_n,
+};
 
 /// Maximum smooth adjacent Z-band height ratio (`max(H_a, H_b) / min(H_a, H_b)`) for locked/bridge boundaries.
 pub const VLH_SMOOTH_MAX_STEP_RATIO: f64 = 1.28;
@@ -29,8 +34,12 @@ pub const VLH_SMOOTH_MAX_STEP_DELTA_04MM: f64 = 0.040;
 pub const VLH_SMOOTH_MAX_UNLOCKED_STEP_RATIO: f64 = 1.18;
 /// Stricter maximum step delta (at 0.40 mm nozzle) for unlocked interior VLH transitions (`<= 0.025 mm`).
 pub const VLH_SMOOTH_MAX_UNLOCKED_STEP_DELTA_04MM: f64 = 0.025;
-/// Maximum smooth adjacent outer-wall speed jump (mm/s) across VLH boundaries.
+/// Maximum smooth adjacent outer-wall speed jump (mm/s) across VLH boundaries (hard gate limit).
 pub const VLH_SMOOTH_MAX_OW_SPEED_STEP_MM_S: f64 = 16.0;
+/// Solver target maximum adjacent outer-wall speed jump (mm/s) for silky gloss transitions.
+pub const VLH_SMOOTH_TARGET_OW_SPEED_STEP_MM_S: f64 = 12.0;
+/// Solver target maximum adjacent internal feature speed jump (mm/s).
+pub const VLH_SMOOTH_TARGET_INT_SPEED_STEP_MM_S: f64 = 18.0;
 /// Maximum smooth adjacent outer-wall line width jump (mm) across VLH boundaries.
 pub const VLH_SMOOTH_MAX_OW_WIDTH_STEP_MM: f64 = 0.050;
 /// Default minimum printed layers per intermediate transition step so melt pressure stabilizes.
@@ -60,11 +69,16 @@ pub struct VlhSmoothingParams<'a> {
     pub initial_layer_height_mm: f64,
     pub z_max_mm: f64,
     pub base_outer_wall_speed_mm_s: f64,
+    pub base_inner_wall_speed_mm_s: Option<f64>,
+    pub base_solid_infill_speed_mm_s: Option<f64>,
+    pub base_sparse_infill_speed_mm_s: Option<f64>,
+    pub base_gap_infill_speed_mm_s: Option<f64>,
     pub base_outer_wall_width_mm: f64,
     pub base_inner_wall_width_mm: f64,
     pub base_solid_infill_width_mm: f64,
     pub base_sparse_infill_width_mm: f64,
     pub base_scarf_steps: i32,
+    pub scarf_min_length_mm: f64,
     pub max_volumetric_speed_mm3s: Option<f64>,
     pub max_step_ratio: f64,
     pub max_step_delta_mm: f64,
@@ -85,11 +99,16 @@ impl<'a> VlhSmoothingParams<'a> {
             initial_layer_height_mm: base_h,
             z_max_mm,
             base_outer_wall_speed_mm_s: 45.0,
+            base_inner_wall_speed_mm_s: None,
+            base_solid_infill_speed_mm_s: None,
+            base_sparse_infill_speed_mm_s: None,
+            base_gap_infill_speed_mm_s: None,
             base_outer_wall_width_mm: round_n(1.125 * d, 3),
             base_inner_wall_width_mm: round_n(1.25 * d, 3),
             base_solid_infill_width_mm: round_n(1.20 * d, 3),
             base_sparse_infill_width_mm: round_n(1.125 * d, 3),
             base_scarf_steps: 15,
+            scarf_min_length_mm: 20.0,
             max_volumetric_speed_mm3s: None,
             max_step_ratio: VLH_SMOOTH_MAX_STEP_RATIO,
             max_step_delta_mm: round_n(VLH_SMOOTH_MAX_STEP_DELTA_04MM * (d / 0.40), 4),
@@ -240,13 +259,48 @@ pub fn calc_cf_safe_scarf_steps(
     base_steps: i32,
     is_cf: bool,
 ) -> (i32, f64) {
+    calc_cf_safe_scarf_steps_with_length(h_mm, start_height_pct, base_steps, 20.0, 0.40, is_cf)
+}
+
+/// Compute CF-safe scarf step count enforcing BOTH vertical clearance `Δz_step >= 8.5 µm`
+/// (CF target, above `7.5 µm` hard floor) AND horizontal step length
+/// `ΔL_step = scarf_min_length_mm / steps >= max(1.0 mm, 1.15 * nozzle_flat_w)`.
+#[must_use]
+pub fn calc_cf_safe_scarf_steps_with_length(
+    h_mm: f64,
+    start_height_pct: i32,
+    base_steps: i32,
+    scarf_min_length_mm: f64,
+    nozzle_diameter_mm: f64,
+    is_cf: bool,
+) -> (i32, f64) {
     let eff_rise_um = (h_mm * (1.0 - (start_height_pct as f64) / 100.0) * 1000.0).max(1.0);
     let base_s = base_steps.clamp(8, 30);
+    let flat_w = SCARF_NOZZLE_FLAT_WIDTH_04MM_MM * (nozzle_diameter_mm.max(0.20) / 0.40);
+    let min_dl = SEAM_SCARF_MIN_STEP_LENGTH_MM.max(1.15 * flat_w);
+    let max_steps_by_len = if scarf_min_length_mm > 0.0 {
+        let raw_cap = ((scarf_min_length_mm / min_dl + 1e-9).floor() as i32).clamp(8, 30);
+        // Preserve SC-04's >= 15 step floor on non-thin layers for wide (0.60/0.80 mm) nozzles
+        // whenever ΔL = scarf_min_length_mm / 15 >= SEAM_SCARF_MIN_STEP_LENGTH_MM (1.0 mm).
+        if h_mm > 0.145 && (scarf_min_length_mm / 15.0) >= SEAM_SCARF_MIN_STEP_LENGTH_MM - 1e-6 {
+            raw_cap.max(15)
+        } else {
+            raw_cap
+        }
+    } else {
+        30
+    };
     if !is_cf {
-        return (base_s, round_n(eff_rise_um / (base_s as f64), 2));
+        let len_floor = if (scarf_min_length_mm / 15.0) >= SEAM_SCARF_MIN_STEP_LENGTH_MM - 1e-6 {
+            15
+        } else {
+            8
+        };
+        let steps = base_s.min(max_steps_by_len.max(len_floor)).max(len_floor);
+        return (steps, round_n(eff_rise_um / (steps as f64), 2));
     }
     let max_safe_steps = ((eff_rise_um / CF_SCARF_TARGET_STEP_DZ_UM).floor() as i32).clamp(8, 30);
-    let steps = base_s.min(max_safe_steps);
+    let steps = base_s.min(max_safe_steps).min(max_steps_by_len);
     (steps, round_n(eff_rise_um / (steps as f64), 2))
 }
 
@@ -655,20 +709,32 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
                     }
                     if total_dz < span - 0.08 {
                         let mut cz = nxt.z0;
-                        for &hs in &steps {
+                        for (idx_s, &hs) in steps.iter().enumerate() {
                             let dz = step_dz_for(hs, scale);
-                            let nz = round_n(cz + dz, 2);
-                            next_segs.push(ZSegment {
-                                z0: cz,
-                                z1: nz,
-                                h: hs,
-                                locked: false,
-                                is_transition: true,
-                            });
-                            cz = nz;
-                            inserted_count += 1;
+                            let nz = if idx_s + 1 == steps.len() {
+                                round_n((cz + dz).min(nxt.z1 - 0.04).min(nxt.z1), 2)
+                            } else {
+                                round_n((cz + dz).min(nxt.z1), 2)
+                            };
+                            if nz - cz >= 0.04 {
+                                next_segs.push(ZSegment {
+                                    z0: cz,
+                                    z1: nz,
+                                    h: hs,
+                                    locked: false,
+                                    is_transition: true,
+                                });
+                                cz = nz;
+                                inserted_count += 1;
+                            }
                         }
-                        segs[i + 1].z0 = cz;
+                        if nxt.z1 - cz >= 0.04 {
+                            segs[i + 1].z0 = cz;
+                        } else if let Some(last_p) = next_segs.last_mut() {
+                            last_p.z1 = nxt.z1;
+                            segs[i + 1] = last_p.clone();
+                            next_segs.pop();
+                        }
                         changed = true;
                         i += 1;
                         continue;
@@ -717,10 +783,71 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
         }
     }
 
+    // Step 2b: Absorb ONLY non-transition sub-layer / minimum-dwell slivers (< max(min_layers * H, 0.36 mm))
+    // BEFORE cosine ramps are protected, so we never re-introduce a steep cliff after ramp insertion.
+    for _ in 0..4 {
+        let mut changed = false;
+        let mut idx = 0usize;
+        while idx < segs.len() {
+            let span = segs[idx].z1 - segs[idx].z0;
+            let min_dwell = ((min_layers as f64) * segs[idx].h).max(0.36);
+            if !segs[idx].locked
+                && !segs[idx].is_transition
+                && segs[idx].h < base_h - 0.004
+                && span < min_dwell
+                && segs.len() > 1
+            {
+                let left_ok = idx > 0 && !segs[idx - 1].locked && !segs[idx - 1].is_transition;
+                let right_ok =
+                    idx + 1 < segs.len() && !segs[idx + 1].locked && !segs[idx + 1].is_transition;
+                if left_ok && right_ok {
+                    if segs[idx - 1].h <= segs[idx + 1].h {
+                        segs[idx - 1].z1 = segs[idx].z1;
+                    } else {
+                        segs[idx + 1].z0 = segs[idx].z0;
+                    }
+                    segs.remove(idx);
+                    changed = true;
+                    continue;
+                } else if left_ok {
+                    segs[idx - 1].z1 = segs[idx].z1;
+                    segs.remove(idx);
+                    changed = true;
+                    continue;
+                } else if right_ok {
+                    segs[idx + 1].z0 = segs[idx].z0;
+                    segs.remove(idx);
+                    changed = true;
+                    continue;
+                }
+            }
+            idx += 1;
+        }
+        if !changed {
+            break;
+        }
+        segs = merge_adjacent_segments(segs);
+    }
+    if segs.len() >= 2 {
+        let last_i = segs.len() - 1;
+        let prev_i = segs.len() - 2;
+        if !segs[last_i].locked && !segs[prev_i].locked && segs[prev_i].h < segs[last_i].h - 0.004 {
+            let tail_span = segs[last_i].z1 - segs[last_i].z0;
+            let ext_lim = (6.0 * segs[prev_i].h).max(1.0);
+            if tail_span <= ext_lim + 1e-6 {
+                let z_end = segs[last_i].z1;
+                segs[prev_i].z1 = z_end;
+                segs.pop();
+            }
+        }
+    }
+    segs = merge_adjacent_segments(segs);
+
     let (smoothed_max_ratio, smoothed_max_delta) = measure_segments_worst_jump(&segs, base_h);
 
-    // Step 3: Derive fully coupled process parameters (widths, smooth speeds, CF-safe scarf steps)
-    let thin_threshold = VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO * d_noz;
+    // Step 3: Derive fully coupled process parameters (continuous squeeze caps, monotonic
+    // base envelope, continuous line widths, CF-safe scarf steps across ALL heights)
+    let is_high_sticky = classify_material_metal_stickiness(p.material_id) == MetalStickiness::High;
     let min_fine_h = segs
         .iter()
         .map(|s| s.h)
@@ -763,15 +890,65 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
         .max_volumetric_speed_mm3s
         .filter(|v| v.is_finite() && *v > 0.0)
         .map_or(bore_mvs_default, |v| v.min(bore_mvs_default));
+
+    // Solve monotonic baseline speed envelope at base_h so NO thinner/transition band
+    // can ever run faster than the base layer!
+    let mut base_sp_p = SafeSpeedParams::defaults_for(p.material_id);
+    base_sp_p.bed_type = p.bed_type;
+    base_sp_p.nozzle_diameter_mm = d_noz;
+    base_sp_p.layer_height_mm = base_h;
+    base_sp_p.max_volumetric_speed_mm3s = Some(mvs_eff);
+    base_sp_p.outer_wall_line_width_mm = p.base_outer_wall_width_mm;
+    base_sp_p.inner_wall_line_width_mm = Some(p.base_inner_wall_width_mm);
+    base_sp_p.internal_solid_infill_line_width_mm = p.base_solid_infill_width_mm;
+    base_sp_p.sparse_infill_line_width_mm = p.base_sparse_infill_width_mm;
+    base_sp_p.max_internal_mvs_ratio = Some(0.75);
+    let base_spd_rep = solve_safe_speed_budget(&base_sp_p).ok();
+
+    let v_base_iw = p
+        .base_inner_wall_speed_mm_s
+        .unwrap_or_else(|| {
+            base_spd_rep
+                .as_ref()
+                .map_or(95.0, |b| b.inner_wall_speed_mm_s)
+        })
+        .floor()
+        .max(25.0);
+    let v_base_sol = p
+        .base_solid_infill_speed_mm_s
+        .unwrap_or_else(|| {
+            base_spd_rep
+                .as_ref()
+                .map_or(90.0, |b| b.internal_solid_infill_speed_mm_s)
+        })
+        .floor()
+        .max(25.0);
+    let v_base_sp = p
+        .base_sparse_infill_speed_mm_s
+        .unwrap_or_else(|| {
+            base_spd_rep
+                .as_ref()
+                .map_or(110.0, |b| b.sparse_infill_speed_mm_s)
+        })
+        .floor()
+        .max(30.0);
+    let v_base_gap = p
+        .base_gap_infill_speed_mm_s
+        .unwrap_or_else(|| {
+            base_spd_rep
+                .as_ref()
+                .map_or(85.0, |b| b.gap_infill_speed_mm_s)
+        })
+        .floor()
+        .max(25.0);
+
     let s_base = calc_rounded_rect_spacing(p.base_outer_wall_width_mm, base_h)
         .unwrap_or(p.base_outer_wall_width_mm);
     let q_base = s_base * base_h * p.base_outer_wall_speed_mm_s;
     let v_thin_target_ceil = if v_nonthin_cap >= 50.0 && !mat.is_elastomer {
         let h_ref = min_fine_h.max(h_min_safe);
-        let sqz_min = calc_vlh_squeeze_speed_cap(p.material_id, h_ref, d_noz, "outer_wall")
-            .ok()
-            .flatten()
-            .unwrap_or(75.0);
+        let sqz_min = calc_continuous_squeeze_speed_cap(p.material_id, h_ref, d_noz, "outer_wall")
+            .unwrap_or(66.0);
         75.0_f64
             .min(v_nonthin_cap * (base_h / h_ref.max(0.06)))
             .min(sqz_min)
@@ -781,44 +958,43 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
 
     let mut out_bands: Vec<VlhSmoothBand> = Vec::new();
     let mut band_ow_caps: Vec<f64> = Vec::new();
+    let mut band_int_caps: Vec<(f64, f64, f64, f64)> = Vec::new();
+    let quant_005 = |v: f64| -> f64 { round_n((v * 200.0).floor() / 200.0, 3) };
+
     for s in &segs {
         // Omit unmodified base-height spans (handled by global project_settings)
         if !s.locked && !s.is_transition && (s.h - base_h).abs() <= 0.004 {
             continue;
         }
         let h = s.h;
-        let is_thin = h <= thin_threshold + 1e-6;
+        let is_below_base = h < base_h - 0.004;
 
-        // Smoothly interpolate line widths between base_h and min_fine_h while strictly
-        // respecting VLH-W-01 safe thin-layer aspect limits.
+        // Smoothly interpolate line widths continuously between base_h and min_fine_h (0.005 mm quantized)
+        // while strictly respecting High-stickiness W/H limits for all H <= 0.45 * D_n.
         let t_fine = if base_h > min_fine_h + 1e-6 && h < base_h {
             ((base_h - h) / (base_h - min_fine_h)).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let mut w_ow = round_n(
+        let mut w_ow = quant_005(
             p.base_outer_wall_width_mm + t_fine * (thin_widths_ref.0 - p.base_outer_wall_width_mm),
-            3,
         );
-        let mut w_iw = round_n(
+        let mut w_iw = quant_005(
             p.base_inner_wall_width_mm + t_fine * (thin_widths_ref.1 - p.base_inner_wall_width_mm),
-            3,
         );
         let sol_range_cap = round_n(1.125 * d_noz, 3);
-        let mut w_sol = round_n(
+        let mut w_sol = quant_005(
             p.base_solid_infill_width_mm.min(sol_range_cap)
                 + t_fine
                     * (thin_widths_ref.2.min(sol_range_cap)
                         - p.base_solid_infill_width_mm.min(sol_range_cap)),
-            3,
         );
-        let mut w_sp = round_n(
+        let mut w_sp = quant_005(
             p.base_sparse_infill_width_mm
                 + t_fine * (thin_widths_ref.3 - p.base_sparse_infill_width_mm),
-            3,
         );
 
-        if is_thin
+        if is_below_base
             && let Ok(wmap) =
                 calc_vlh_thin_layer_widths(p.material_id, h, d_noz, w_ow, w_iw, w_sol, w_sp)
         {
@@ -835,14 +1011,12 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
                 w_sp = w_sp.min(c_sp);
             }
         }
-        // Global solid/inner width floor for non-thin bands (no narrow-width leakage)
-        if !is_thin {
+        // Global solid width floor for non-thin bands (no narrow-width leakage)
+        if h > 0.36 * d_noz + 1e-6 {
             w_sol = w_sol.max(round_n(1.00 * d_noz, 3));
         }
 
-        // Iso-volumetric outer-wall speed coupling: keep Q_ow(h) matched to Q_ow(base_h)
-        // for gloss uniformity (owQ <= 1.35x) while obeying SPD-02 non-thin limits,
-        // VLH-SQZ-01 thin-layer squeeze caps, and 65% MVS headroom.
+        // Continuous squeeze caps + monotonic baseline envelope (no thin/transition band faster than base!)
         let mut sp_p = SafeSpeedParams::defaults_for(p.material_id);
         sp_p.bed_type = p.bed_type;
         sp_p.nozzle_diameter_mm = d_noz;
@@ -852,91 +1026,111 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
         sp_p.inner_wall_line_width_mm = Some(w_iw);
         sp_p.internal_solid_infill_line_width_mm = w_sol;
         sp_p.sparse_infill_line_width_mm = w_sp;
-        // Apply conservative 0.75 internal MVS safety margin so multi-slot/solid-infill/summer ambient SPD-04 always passes
         sp_p.max_internal_mvs_ratio = Some(0.75);
 
         let spd = solve_safe_speed_budget(&sp_p).ok();
-        let sqz_ow = if is_thin {
-            calc_vlh_squeeze_speed_cap(p.material_id, h, d_noz, "outer_wall")
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        let sqz_iw = if is_thin {
-            calc_vlh_squeeze_speed_cap(p.material_id, h, d_noz, "inner_wall")
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        let sqz_sol = if is_thin {
-            calc_vlh_squeeze_speed_cap(p.material_id, h, d_noz, "internal_solid")
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        let sqz_sp = if is_thin {
-            calc_vlh_squeeze_speed_cap(p.material_id, h, d_noz, "sparse_infill")
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
+        let sqz_ow = is_below_base
+            .then(|| calc_continuous_squeeze_speed_cap(p.material_id, h, d_noz, "outer_wall").ok())
+            .flatten();
+        let sqz_iw = is_below_base
+            .then(|| calc_continuous_squeeze_speed_cap(p.material_id, h, d_noz, "inner_wall").ok())
+            .flatten();
+        let sqz_sol = is_below_base
+            .then(|| {
+                calc_continuous_squeeze_speed_cap(p.material_id, h, d_noz, "internal_solid").ok()
+            })
+            .flatten();
+        let sqz_sp = is_below_base
+            .then(|| {
+                calc_continuous_squeeze_speed_cap(p.material_id, h, d_noz, "sparse_infill").ok()
+            })
+            .flatten();
+        let sqz_gap = is_below_base
+            .then(|| calc_continuous_squeeze_speed_cap(p.material_id, h, d_noz, "gap_infill").ok())
+            .flatten();
+
         let s_h = calc_rounded_rect_spacing(w_ow, h).unwrap_or(w_ow);
         let area_h = (s_h * h).max(1e-9);
         let v_mvs_ow = (0.65 * mvs_eff) / area_h;
         let v_iso = q_base / area_h;
-        let band_ow_ceil = if is_thin {
+        // Continuous outer-wall target between base_outer_wall_speed and thin iso ceiling (no 53->63->54 spike)
+        let v_ow_interp = p.base_outer_wall_speed_mm_s
+            + t_fine * (v_thin_target_ceil - p.base_outer_wall_speed_mm_s);
+        let band_ow_ceil = if is_below_base {
             if v_nonthin_cap >= 50.0 && !mat.is_elastomer {
-                75.0_f64
+                v_ow_interp
+                    .max(p.base_outer_wall_speed_mm_s)
+                    .min(75.0)
                     .min(v_nonthin_cap * (base_h / h.max(0.06)))
                     .min(sqz_ow.unwrap_or(75.0))
                     .min(v_thin_target_ceil)
             } else {
                 v_nonthin_cap.min(sqz_ow.unwrap_or(v_nonthin_cap))
             }
-        } else if h < base_h {
-            v_nonthin_cap.min(v_thin_target_ceil)
         } else {
             v_nonthin_cap
         };
         let v_ow_floor = p.base_outer_wall_speed_mm_s.clamp(10.0, 20.0);
-        let eff_ow_cap = band_ow_ceil.min(v_mvs_ow).floor().max(v_ow_floor);
-        let v_ow = v_iso.min(eff_ow_cap).floor().max(v_ow_floor);
-        let v_iw = spd
-            .as_ref()
-            .map_or(65.0, |b| b.inner_wall_speed_mm_s)
+        let eff_ow_cap = band_ow_ceil
+            .min(v_mvs_ow)
+            .min(
+                if h > crate::physics::VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO * d_noz + 1e-6 {
+                    v_nonthin_cap
+                } else {
+                    f64::INFINITY
+                },
+            )
+            .floor()
+            .max(v_ow_floor);
+        let v_ow = if is_below_base {
+            v_iso.min(eff_ow_cap).floor().max(v_ow_floor)
+        } else {
+            p.base_outer_wall_speed_mm_s
+                .min(eff_ow_cap)
+                .floor()
+                .max(v_ow_floor)
+        };
+
+        let iw_cap = v_base_iw
+            .min(spd.as_ref().map_or(65.0, |b| b.inner_wall_speed_mm_s))
             .min(sqz_iw.unwrap_or(1e6))
             .floor()
             .max(25.0);
-        let v_sol = spd
-            .as_ref()
-            .map_or(60.0, |b| b.internal_solid_infill_speed_mm_s)
+        let sol_cap = v_base_sol
+            .min(
+                spd.as_ref()
+                    .map_or(60.0, |b| b.internal_solid_infill_speed_mm_s),
+            )
             .min(sqz_sol.unwrap_or(1e6))
             .floor()
             .max(25.0);
-        let v_sp = spd
-            .as_ref()
-            .map_or(75.0, |b| b.sparse_infill_speed_mm_s)
+        let sp_cap = v_base_sp
+            .min(spd.as_ref().map_or(75.0, |b| b.sparse_infill_speed_mm_s))
             .min(sqz_sp.unwrap_or(1e6))
             .floor()
             .max(30.0);
-        let v_gap = spd
-            .as_ref()
-            .map_or(60.0, |b| b.gap_infill_speed_mm_s)
-            .min(sqz_iw.unwrap_or(1e6))
+        let gap_cap = v_base_gap
+            .min(spd.as_ref().map_or(60.0, |b| b.gap_infill_speed_mm_s))
+            .min(sqz_gap.unwrap_or(1e6))
             .floor()
             .max(25.0);
 
-        // Scarf clearance (high-stickiness thin layers only, matching SC-05/SC-09h) & CF micro-step shaving guard
-        let (sc_inner, sc_start_pct, sc_steps, dz_um) = if let Ok(Some((inner_on, start_str))) =
-            calc_vlh_scarf_clearance_override(p.material_id, h, d_noz)
-        {
+        // Scarf clearance across ALL layer heights: High stickiness ALWAYS disables inner-wall scarf
+        // (SCARF-STICKY-IW-01); CF enforces Δz>=8.5 μm & ΔL>=max(1.0, 1.15*flat_w) on ALL bands.
+        let (sc_inner, sc_start_pct, sc_steps, dz_um) = if is_high_sticky {
+            let (inner_on, start_str) = calc_vlh_scarf_clearance_override(p.material_id, h, d_noz)
+                .ok()
+                .flatten()
+                .unwrap_or((false, if is_cf { "15%".into() } else { "8%".into() }));
             let start_pct = start_str.trim_end_matches('%').parse::<i32>().unwrap_or(15);
-            let (safe_steps, step_dz) =
-                calc_cf_safe_scarf_steps(h, start_pct, p.base_scarf_steps, is_cf);
+            let (safe_steps, step_dz) = calc_cf_safe_scarf_steps_with_length(
+                h,
+                start_pct,
+                p.base_scarf_steps,
+                p.scarf_min_length_mm,
+                d_noz,
+                is_cf,
+            );
             (Some(inner_on), Some(start_pct), Some(safe_steps), step_dz)
         } else {
             let default_start = if is_cf { 15 } else { 8 };
@@ -946,8 +1140,14 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
                 None
             };
             let eff_start = cf_need_pct.unwrap_or(default_start);
-            let (safe_steps, step_dz) =
-                calc_cf_safe_scarf_steps(h, eff_start, p.base_scarf_steps, is_cf);
+            let (safe_steps, step_dz) = calc_cf_safe_scarf_steps_with_length(
+                h,
+                eff_start,
+                p.base_scarf_steps,
+                p.scarf_min_length_mm,
+                d_noz,
+                is_cf,
+            );
             (
                 None,
                 cf_need_pct,
@@ -957,6 +1157,7 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
         };
 
         band_ow_caps.push(eff_ow_cap);
+        band_int_caps.push((iw_cap, sol_cap, sp_cap, gap_cap));
         out_bands.push(VlhSmoothBand {
             min_z_mm: round_n(s.z0, 2),
             max_z_mm: round_n(s.z1, 2),
@@ -968,10 +1169,10 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
             internal_solid_infill_line_width_mm: w_sol,
             sparse_infill_line_width_mm: w_sp,
             outer_wall_speed_mm_s: v_ow,
-            inner_wall_speed_mm_s: v_iw,
-            internal_solid_infill_speed_mm_s: v_sol,
-            sparse_infill_speed_mm_s: v_sp,
-            gap_infill_speed_mm_s: v_gap,
+            inner_wall_speed_mm_s: iw_cap,
+            internal_solid_infill_speed_mm_s: sol_cap,
+            sparse_infill_speed_mm_s: sp_cap,
+            gap_infill_speed_mm_s: gap_cap,
             seam_slope_inner_walls: sc_inner,
             seam_slope_start_height_pct: sc_start_pct,
             seam_slope_steps: sc_steps,
@@ -979,59 +1180,139 @@ pub fn solve_vlh_smooth_curve(p: &VlhSmoothingParams<'_>) -> Result<VlhSmoothCur
         });
     }
 
-    // Enforce VLH-SMOOTH-02 outer-wall speed continuity in both directions across all adjacent
-    // bands and implicit base-height spans (without exceeding any band's SPD-02/VLH-SQZ-01/MVS cap).
-    let max_dv = (VLH_SMOOTH_MAX_OW_SPEED_STEP_MM_S - 1.0).max(8.0);
+    // Bidirectional Lipschitz smoothing across ALL 5 speeds (|ΔV_ow| <= 12, |ΔV_int| <= 18 mm/s),
+    // never exceeding any band's continuous squeeze / MVS / base cap.
+    let max_dv_ow = VLH_SMOOTH_TARGET_OW_SPEED_STEP_MM_S;
+    let max_dv_int = VLH_SMOOTH_TARGET_INT_SPEED_STEP_MM_S;
     let base_v = p.base_outer_wall_speed_mm_s;
     let n_bands = out_bands.len();
-    for _ in 0..4 {
+    for _ in 0..6 {
         // Forward pass
         let mut prev_z = init_h;
-        let mut prev_v = base_v;
+        let mut prev_ow = base_v;
+        let mut prev_iw = v_base_iw;
+        let mut prev_sol = v_base_sol;
+        let mut prev_sp = v_base_sp;
+        let mut prev_gap = v_base_gap;
         for idx in 0..n_bands {
             let b = &mut out_bands[idx];
-            let ref_v = if b.min_z_mm - prev_z > 0.15 {
-                base_v
+            let gap = b.min_z_mm - prev_z > 0.15;
+            let (r_ow, r_iw, r_sol, r_sp, r_gap) = if gap {
+                (base_v, v_base_iw, v_base_sol, v_base_sp, v_base_gap)
             } else {
-                prev_v
+                (prev_ow, prev_iw, prev_sol, prev_sp, prev_gap)
             };
             if !b.locked {
-                if b.outer_wall_speed_mm_s > ref_v + max_dv {
-                    b.outer_wall_speed_mm_s = (ref_v + max_dv).floor();
-                } else if b.outer_wall_speed_mm_s < ref_v - max_dv {
-                    b.outer_wall_speed_mm_s = (ref_v - max_dv).ceil().min(band_ow_caps[idx]);
-                }
+                let (c_iw, c_sol, c_sp, c_gap) = band_int_caps[idx];
+                b.outer_wall_speed_mm_s = b
+                    .outer_wall_speed_mm_s
+                    .min((r_ow + max_dv_ow).floor())
+                    .max((r_ow - max_dv_ow).ceil().min(band_ow_caps[idx]));
+                b.inner_wall_speed_mm_s = b
+                    .inner_wall_speed_mm_s
+                    .min((r_iw + max_dv_int).floor())
+                    .max((r_iw - max_dv_int).ceil().min(c_iw));
+                b.internal_solid_infill_speed_mm_s = b
+                    .internal_solid_infill_speed_mm_s
+                    .min((r_sol + max_dv_int).floor())
+                    .max((r_sol - max_dv_int).ceil().min(c_sol));
+                b.sparse_infill_speed_mm_s = b
+                    .sparse_infill_speed_mm_s
+                    .min((r_sp + max_dv_int).floor())
+                    .max((r_sp - max_dv_int).ceil().min(c_sp));
+                b.gap_infill_speed_mm_s = b
+                    .gap_infill_speed_mm_s
+                    .min((r_gap + max_dv_int).floor())
+                    .max((r_gap - max_dv_int).ceil().min(c_gap));
+                // Strictly clamp below physical caps after bidirectional relaxation
+                b.outer_wall_speed_mm_s = b.outer_wall_speed_mm_s.min(band_ow_caps[idx]);
+                b.inner_wall_speed_mm_s = b.inner_wall_speed_mm_s.min(c_iw);
+                b.internal_solid_infill_speed_mm_s = b.internal_solid_infill_speed_mm_s.min(c_sol);
+                b.sparse_infill_speed_mm_s = b.sparse_infill_speed_mm_s.min(c_sp);
+                b.gap_infill_speed_mm_s = b.gap_infill_speed_mm_s.min(c_gap);
             }
             prev_z = b.max_z_mm;
-            prev_v = if b.locked {
-                base_v
+            if b.locked {
+                prev_ow = base_v;
+                prev_iw = v_base_iw;
+                prev_sol = v_base_sol;
+                prev_sp = v_base_sp;
+                prev_gap = v_base_gap;
             } else {
-                b.outer_wall_speed_mm_s
-            };
+                prev_ow = b.outer_wall_speed_mm_s;
+                prev_iw = b.inner_wall_speed_mm_s;
+                prev_sol = b.internal_solid_infill_speed_mm_s;
+                prev_sp = b.sparse_infill_speed_mm_s;
+                prev_gap = b.gap_infill_speed_mm_s;
+            }
         }
-        // Backward pass
-        let mut next_z = z_max;
-        let mut next_v = base_v;
+        // Backward pass (anchor to last band when it extends to z_max, so top fine sections don't drop to base+12=52)
+        let (mut next_z, mut next_ow, mut next_iw, mut next_sol, mut next_sp, mut next_gap) =
+            if let Some(last) = out_bands.last()
+                && last.max_z_mm >= z_max - 0.15
+                && !last.locked
+            {
+                (
+                    last.max_z_mm,
+                    last.outer_wall_speed_mm_s,
+                    last.inner_wall_speed_mm_s,
+                    last.internal_solid_infill_speed_mm_s,
+                    last.sparse_infill_speed_mm_s,
+                    last.gap_infill_speed_mm_s,
+                )
+            } else {
+                (z_max, base_v, v_base_iw, v_base_sol, v_base_sp, v_base_gap)
+            };
         for idx in (0..n_bands).rev() {
             let b = &mut out_bands[idx];
-            let ref_v = if next_z - b.max_z_mm > 0.15 {
-                base_v
+            let gap = next_z - b.max_z_mm > 0.15;
+            let (r_ow, r_iw, r_sol, r_sp, r_gap) = if gap {
+                (base_v, v_base_iw, v_base_sol, v_base_sp, v_base_gap)
             } else {
-                next_v
+                (next_ow, next_iw, next_sol, next_sp, next_gap)
             };
             if !b.locked {
-                if b.outer_wall_speed_mm_s > ref_v + max_dv {
-                    b.outer_wall_speed_mm_s = (ref_v + max_dv).floor();
-                } else if b.outer_wall_speed_mm_s < ref_v - max_dv {
-                    b.outer_wall_speed_mm_s = (ref_v - max_dv).ceil().min(band_ow_caps[idx]);
-                }
+                let (c_iw, c_sol, c_sp, c_gap) = band_int_caps[idx];
+                b.outer_wall_speed_mm_s = b
+                    .outer_wall_speed_mm_s
+                    .min((r_ow + max_dv_ow).floor())
+                    .max((r_ow - max_dv_ow).ceil().min(band_ow_caps[idx]));
+                b.inner_wall_speed_mm_s = b
+                    .inner_wall_speed_mm_s
+                    .min((r_iw + max_dv_int).floor())
+                    .max((r_iw - max_dv_int).ceil().min(c_iw));
+                b.internal_solid_infill_speed_mm_s = b
+                    .internal_solid_infill_speed_mm_s
+                    .min((r_sol + max_dv_int).floor())
+                    .max((r_sol - max_dv_int).ceil().min(c_sol));
+                b.sparse_infill_speed_mm_s = b
+                    .sparse_infill_speed_mm_s
+                    .min((r_sp + max_dv_int).floor())
+                    .max((r_sp - max_dv_int).ceil().min(c_sp));
+                b.gap_infill_speed_mm_s = b
+                    .gap_infill_speed_mm_s
+                    .min((r_gap + max_dv_int).floor())
+                    .max((r_gap - max_dv_int).ceil().min(c_gap));
+                b.outer_wall_speed_mm_s = b.outer_wall_speed_mm_s.min(band_ow_caps[idx]);
+                b.inner_wall_speed_mm_s = b.inner_wall_speed_mm_s.min(c_iw);
+                b.internal_solid_infill_speed_mm_s = b.internal_solid_infill_speed_mm_s.min(c_sol);
+                b.sparse_infill_speed_mm_s = b.sparse_infill_speed_mm_s.min(c_sp);
+                b.gap_infill_speed_mm_s = b.gap_infill_speed_mm_s.min(c_gap);
             }
             next_z = b.min_z_mm;
-            next_v = if b.locked {
-                base_v
+            if b.locked {
+                next_ow = base_v;
+                next_iw = v_base_iw;
+                next_sol = v_base_sol;
+                next_sp = v_base_sp;
+                next_gap = v_base_gap;
             } else {
-                b.outer_wall_speed_mm_s
-            };
+                next_ow = b.outer_wall_speed_mm_s;
+                next_iw = b.inner_wall_speed_mm_s;
+                next_sol = b.internal_solid_infill_speed_mm_s;
+                next_sp = b.sparse_infill_speed_mm_s;
+                next_gap = b.gap_infill_speed_mm_s;
+            }
         }
     }
 

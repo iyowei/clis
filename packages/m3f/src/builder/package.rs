@@ -214,6 +214,7 @@ fn serialize_content_types_xml(member_names: &[String]) -> Vec<u8> {
             "png" => "image/png",
             "json" => "application/json",
             "xml" => "application/xml",
+            "txt" => "text/plain",
             _ => "text/xml",
         };
         let _ = writeln!(
@@ -506,7 +507,14 @@ fn build_project_settings(
     ps.insert("top_one_wall_type".into(), json!("topmost"));
     ps.insert("filter_out_gap_fill".into(), json!("2"));
     ps.insert("min_bead_width".into(), json!("65%"));
-    ps.insert("wall_distribution_count".into(), json!("2"));
+    let is_high_sticky_build =
+        crate::physics::materials::classify_material_metal_stickiness(&f.material_type)
+            == crate::physics::materials::MetalStickiness::High;
+    ps.insert(
+        "wall_distribution_count".into(),
+        json!(if is_high_sticky_build { "1" } else { "2" }),
+    );
+    ps.insert("detect_narrow_internal_solid_infill".into(), json!("0"));
     ps.insert("precise_outer_wall".into(), json!("0"));
     ps.insert("precise_z_height".into(), json!("1"));
     ps.insert("xy_contour_compensation".into(), json!("0"));
@@ -568,7 +576,11 @@ fn build_project_settings(
     ps.insert("seam_slope_entire_loop".into(), json!("0"));
     ps.insert(
         "seam_slope_inner_walls".into(),
-        json!(if p.wall_loops >= 3 { "1" } else { "0" }),
+        json!(if p.wall_loops >= 3 && !is_high_sticky_build {
+            "1"
+        } else {
+            "0"
+        }),
     );
     ps.insert("seam_slope_gap".into(), json!(scarf_gap_s));
     ps.insert("seam_slope_start_height".into(), json!(scarf_height_s));
@@ -588,6 +600,11 @@ fn build_project_settings(
         rep_n(format!("{}%", p.retract_before_wipe_pct)),
     );
     ps.insert("retract_when_changing_layer".into(), rep_n("1".into()));
+    ps.insert(
+        "retraction_minimum_travel".into(),
+        rep_n(if is_high_sticky_build { "0.8" } else { "1" }.into()),
+    );
+    ps.insert("retract_lift_above".into(), rep_n("0".into()));
 
     ps.insert("brim_type".into(), json!(p.brim_type));
     ps.insert("brim_width".into(), json!("5"));
@@ -646,10 +663,12 @@ fn build_project_settings(
         rep_n(fmt_num(p.initial_layer_infill_speed_mm_s)),
     );
     ps.insert("bridge_speed".into(), rep_n(fmt_num(p.bridge_speed_mm_s)));
-    ps.insert(
-        "overhang_1_4_speed".into(),
-        rep_n(fmt_num(p.overhang_1_4_speed_mm_s)),
-    );
+    let eff_ov14_spd = if is_high_sticky_build && p.overhang_1_4_speed_mm_s <= 0.0 {
+        35.0
+    } else {
+        p.overhang_1_4_speed_mm_s
+    };
+    ps.insert("overhang_1_4_speed".into(), rep_n(fmt_num(eff_ov14_spd)));
     ps.insert(
         "overhang_2_4_speed".into(),
         rep_n(fmt_num(p.overhang_2_4_speed_mm_s)),
@@ -723,6 +742,15 @@ fn build_project_settings(
     );
     ps.insert("filament_retraction_length".into(), ret_len_vec);
     ps.insert("filament_retraction_speed".into(), ret_spd_vec);
+    ps.insert("filament_wipe".into(), rep_n("1".into()));
+    ps.insert(
+        "filament_wipe_distance".into(),
+        rep_n(fmt_num(p.wipe_distance_mm)),
+    );
+    ps.insert(
+        "filament_retract_before_wipe".into(),
+        rep_n(format!("{}%", p.retract_before_wipe_pct)),
+    );
     ps.insert("filament_z_hop".into(), zhop_vec);
     ps.insert("filament_z_hop_types".into(), zhop_type_vec);
     ps.insert("filament_shrink".into(), json!([f.shrink_xy_pct]));
@@ -872,6 +900,7 @@ fn build_project_settings(
         "brim_type",
         "brim_width",
         "default_acceleration",
+        "detect_narrow_internal_solid_infill",
         "detect_overhang_wall",
         "elefant_foot_compensation",
         "enable_arc_fitting",
@@ -924,6 +953,8 @@ fn build_project_settings(
         "reduce_crossing_wall",
         "reduce_infill_retraction_mode",
         "resolution",
+        "retract_lift_above",
+        "retraction_minimum_travel",
         "role_base_wipe_speed",
         "scarf_angle_threshold",
         "seam_gap",
@@ -1000,6 +1031,7 @@ fn build_project_settings(
         "filament_extruder_variant",
         "filament_flow_ratio",
         "filament_max_volumetric_speed",
+        "filament_retract_before_wipe",
         "filament_retraction_length",
         "filament_retraction_speed",
         "filament_scarf_gap",
@@ -1010,6 +1042,8 @@ fn build_project_settings(
         "filament_shrink",
         "filament_type",
         "filament_vendor",
+        "filament_wipe",
+        "filament_wipe_distance",
         "filament_z_hop",
         "filament_z_hop_types",
         "first_x_layer_fan_speed",
@@ -1415,6 +1449,12 @@ pub fn package_build_plan(
             serialize_model_rels_xml(&rels_paths),
         ),
     ];
+    let mut lhp_map: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
+    for (idx, part) in plan.parts.iter().enumerate() {
+        if !part.lhp_knots.is_empty() {
+            lhp_map.insert(idx + 1, part.lhp_knots.clone());
+        }
+    }
     members.extend(submodel_entries);
     members.extend([
         ("3D/3dmodel.model".into(), m3d.into_bytes()),
@@ -1432,6 +1472,10 @@ pub fn package_build_plan(
         ("Metadata/filament_sequence.json".into(), fseq_bytes),
         (THREAD_BANDS_CONFIG_ZIP_PATH.into(), tb_bytes),
     ]);
+    if !lhp_map.is_empty() {
+        let lhp_bytes = crate::archive::lhp::serialize_layer_heights_profile(&lhp_map);
+        members.push((crate::archive::lhp::LHP_ZIP_PATH.into(), lhp_bytes));
+    }
 
     // SHA-256 provenance manifest (deterministic sorted keys)
     let mut cfg_sha = BTreeMap::new();

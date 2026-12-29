@@ -88,6 +88,9 @@ pub struct ThreeMFArchiveContext {
     pub layer_config_ranges: BTreeMap<usize, Vec<LayerRangeEntry>>,
     pub lcr_duplicate_object_ids: Vec<usize>,
     pub raw_layer_config_ranges_xml: Option<Vec<u8>>,
+    pub layer_heights_profiles: BTreeMap<usize, Vec<(f64, f64)>>,
+    pub raw_layer_heights_profile_txt: Option<Vec<u8>>,
+    pub lhp_parse_error: Option<String>,
     pub raw_model_settings_xml: Option<Vec<u8>>,
     pub raw_root_model_xml: Option<Vec<u8>>,
     pub provenance: Option<Value>,
@@ -648,6 +651,32 @@ impl ThreeMFArchiveContext {
         let (build_idx_to_oid, object_world_meshes, object_bed_meshes, object_instance_meshes) =
             build_object_meshes_parallel(&parsed_models, &model_settings);
 
+        let mut layer_heights_profiles: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
+        let mut raw_layer_heights_profile_txt: Option<Vec<u8>> = None;
+        let mut lhp_parse_error: Option<String> = None;
+        for lhp_path in [
+            crate::archive::lhp::LHP_ZIP_PATH,
+            crate::archive::lhp::LHP_LEGACY_ZIP_PATH,
+        ] {
+            if let Some(b) = bundle.member_bytes.get(lhp_path) {
+                bundle
+                    .member_sha256
+                    .entry(lhp_path.to_string())
+                    .or_insert_with(|| sha256_hex(b));
+                match crate::archive::lhp::parse_layer_heights_profile(b) {
+                    Ok(map) => {
+                        for (k, v) in map {
+                            layer_heights_profiles.entry(k).or_insert(v);
+                        }
+                    }
+                    Err(e) => lhp_parse_error = Some(e),
+                }
+                if raw_layer_heights_profile_txt.is_none() {
+                    raw_layer_heights_profile_txt = Some(b.clone());
+                }
+            }
+        }
+
         Ok(Self {
             archive_path,
             member_names,
@@ -659,6 +688,9 @@ impl ThreeMFArchiveContext {
             layer_config_ranges,
             lcr_duplicate_object_ids,
             raw_layer_config_ranges_xml,
+            layer_heights_profiles,
+            raw_layer_heights_profile_txt,
+            lhp_parse_error,
             raw_model_settings_xml,
             raw_root_model_xml,
             provenance,
@@ -836,6 +868,34 @@ impl ThreeMFArchiveContext {
                 Err(e) => fasteners_parse_error = Some(e),
             }
         }
+        // Parse Bambu Studio native Metadata/layer_heights_profile.txt (or legacy Slic3r_PE alias)
+        let mut layer_heights_profiles: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
+        let mut raw_layer_heights_profile_txt: Option<Vec<u8>> = None;
+        let mut lhp_parse_error: Option<String> = None;
+        for lhp_path in [
+            crate::archive::lhp::LHP_ZIP_PATH,
+            crate::archive::lhp::LHP_LEGACY_ZIP_PATH,
+        ] {
+            if member_names.contains(lhp_path) {
+                match zip.read_entry(lhp_path, 8 * 1024 * 1024) {
+                    Ok(b) => {
+                        member_sha256.insert(lhp_path.to_string(), sha256_hex(&b));
+                        match crate::archive::lhp::parse_layer_heights_profile(&b) {
+                            Ok(map) => {
+                                for (k, v) in map {
+                                    layer_heights_profiles.entry(k).or_insert(v);
+                                }
+                            }
+                            Err(e) => lhp_parse_error = Some(e),
+                        }
+                        if raw_layer_heights_profile_txt.is_none() {
+                            raw_layer_heights_profile_txt = Some(b);
+                        }
+                    }
+                    Err(e) => lhp_parse_error = Some(format!("读取 {lhp_path} 失败: {e}")),
+                }
+            }
+        }
         // Hash any remaining Metadata/*.config files (e.g. slice_info.config, cut_information.config, etc.)
         for name in &member_names {
             if name.starts_with("Metadata/")
@@ -906,6 +966,9 @@ impl ThreeMFArchiveContext {
             layer_config_ranges,
             lcr_duplicate_object_ids,
             raw_layer_config_ranges_xml,
+            layer_heights_profiles,
+            raw_layer_heights_profile_txt,
+            lhp_parse_error,
             raw_model_settings_xml,
             raw_root_model_xml,
             provenance,

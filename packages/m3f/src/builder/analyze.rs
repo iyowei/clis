@@ -47,9 +47,8 @@ use crate::physics::mechanics_speed::{
     solve_warping_risk_budget,
 };
 use crate::physics::thermal_bridge::{FlowRatioMode, solve_bridge_physics};
-use crate::physics::vlh_smoothing::{
-    VlhSmoothingParams, VlhTargetBand, detect_mesh_vlh_target_bands, solve_vlh_smooth_curve,
-};
+use crate::physics::vlh_adaptive::{VlhAdaptiveParams, VlhEmitMode, solve_vlh_adaptive_for_mesh};
+use crate::physics::vlh_smoothing::{VlhSmoothingParams, VlhTargetBand, solve_vlh_smooth_curve};
 use crate::rules::stock_catalog::{
     FILAMENT_STOCK_CATALOG, FORBIDDEN_BAMBU_NAME_CHARS, MAX_FILAMENT_PRESET_DISPLAY_COLS,
     MAX_FILAMENT_PRESET_NAME_CHARS, MAX_PROCESS_PRESET_DISPLAY_COLS, MAX_PROCESS_PRESET_NAME_CHARS,
@@ -320,6 +319,8 @@ pub struct PreparedPart {
     pub bridge_seal_bands: Vec<(f64, f64)>,
     /// Explicit per-part custom layer config ranges from build manifest.
     pub custom_layer_ranges: Vec<CustomLayerRangeSpec>,
+    /// Optional spline knots for `Metadata/layer_heights_profile.txt` (empty in default `CoupledLcrOnly`).
+    pub lhp_knots: Vec<(f64, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -933,6 +934,7 @@ pub fn analyze_and_plan_build(
         bridge_seal_bands: Vec<(f64, f64)>,
         has_external_bridge: bool,
         custom_layer_ranges: Vec<CustomLayerRangeSpec>,
+        lhp_knots: Vec<(f64, f64)>,
     }
 
     let max_build_z = hw.printer.build_volume_mm[2];
@@ -1275,13 +1277,65 @@ pub fn analyze_and_plan_build(
                 extra_meta.insert("seam_slope_conditional".into(), "0".into());
             }
 
-            // Cosine-smoothed Variable Layer Height (VLH-SMOOTH-01/02) integration
+            // Adaptive 3D-recognition & Gaussian-smoothed VLH (CoupledLcrOnly default)
             let mut merged_custom_ranges = inp.custom_layer_ranges.clone();
+            let mut lhp_knots: Vec<(f64, f64)> = Vec::new();
             let has_explicit_lh_ranges = merged_custom_ranges
                 .iter()
                 .any(|r| r.options.contains_key("layer_height"));
-            let vlh_targets: Vec<VlhTargetBand> = if has_explicit_lh_ranges {
-                merged_custom_ranges
+            let push_band_opts = |b: &crate::physics::vlh_smoothing::VlhSmoothBand| -> CustomLayerRangeSpec {
+                let mut opts_map = BTreeMap::new();
+                opts_map.insert("extruder".into(), "0".into());
+                opts_map.insert("layer_height".into(), format!("{:.2}", b.layer_height_mm));
+                opts_map.insert(
+                    "outer_wall_line_width".into(),
+                    format!("{:.3}", b.outer_wall_line_width_mm),
+                );
+                opts_map.insert(
+                    "inner_wall_line_width".into(),
+                    format!("{:.3}", b.inner_wall_line_width_mm),
+                );
+                opts_map.insert(
+                    "internal_solid_infill_line_width".into(),
+                    format!("{:.3}", b.internal_solid_infill_line_width_mm),
+                );
+                opts_map.insert(
+                    "sparse_infill_line_width".into(),
+                    format!("{:.3}", b.sparse_infill_line_width_mm),
+                );
+                let ow_v = format!("{:.0}", b.outer_wall_speed_mm_s);
+                let iw_v = format!("{:.0}", b.inner_wall_speed_mm_s);
+                let sol_v = format!("{:.0}", b.internal_solid_infill_speed_mm_s);
+                let sp_v = format!("{:.0}", b.sparse_infill_speed_mm_s);
+                let gap_v = format!("{:.0}", b.gap_infill_speed_mm_s);
+                opts_map.insert("outer_wall_speed".into(), format!("{ow_v},{ow_v},{ow_v}"));
+                opts_map.insert("inner_wall_speed".into(), format!("{iw_v},{iw_v},{iw_v}"));
+                opts_map.insert(
+                    "internal_solid_infill_speed".into(),
+                    format!("{sol_v},{sol_v},{sol_v}"),
+                );
+                opts_map.insert("sparse_infill_speed".into(), format!("{sp_v},{sp_v},{sp_v}"));
+                opts_map.insert("gap_infill_speed".into(), format!("{gap_v},{gap_v},{gap_v}"));
+                if let Some(sc_iw) = b.seam_slope_inner_walls {
+                    opts_map.insert(
+                        "seam_slope_inner_walls".into(),
+                        if sc_iw { "1" } else { "0" }.into(),
+                    );
+                }
+                if let Some(sc_sh) = b.seam_slope_start_height_pct {
+                    opts_map.insert("seam_slope_start_height".into(), format!("{sc_sh}%"));
+                }
+                if let Some(sc_st) = b.seam_slope_steps {
+                    opts_map.insert("seam_slope_steps".into(), sc_st.to_string());
+                }
+                CustomLayerRangeSpec {
+                    min_z: b.min_z_mm,
+                    max_z: b.max_z_mm,
+                    options: opts_map,
+                }
+            };
+            if has_explicit_lh_ranges {
+                let vlh_targets: Vec<VlhTargetBand> = merged_custom_ranges
                     .iter()
                     .filter_map(|r| {
                         let th = r.options.get("layer_height")?.trim().parse::<f64>().ok()?;
@@ -1296,123 +1350,99 @@ pub fn analyze_and_plan_build(
                             label: "manifest_vlh".into(),
                         })
                     })
-                    .collect()
-            } else {
-                let mut auto_bands = detect_mesh_vlh_target_bands(&bed_mesh, lh, noz, &mat_key);
-                if !bridge_seal_bands.is_empty() && !auto_bands.is_empty() {
-                    auto_bands.retain(|b| {
-                        bridge_seal_bands
-                            .iter()
-                            .all(|&(lo, hi)| b.max_z_mm <= lo + 0.05 || b.min_z_mm >= hi - 0.05)
-                    });
-                    for &(lo, hi) in &bridge_seal_bands {
-                        if hi > lo + 0.05 {
-                            auto_bands.push(VlhTargetBand {
-                                min_z_mm: lo,
-                                max_z_mm: hi,
-                                target_layer_height_mm: lh,
-                                locked: true,
-                                label: "bridge_seal_lock".into(),
-                            });
+                    .collect();
+                if !vlh_targets.is_empty() {
+                    let mut vp = VlhSmoothingParams::defaults_for(&mat_key, noz, dims[2]);
+                    vp.bed_type = &bed_type;
+                    vp.base_layer_height_mm = lh;
+                    vp.initial_layer_height_mm = init_lh;
+                    vp.base_outer_wall_speed_mm_s = spd_rep.outer_wall_speed_mm_s.floor().max(10.0);
+                    vp.base_inner_wall_speed_mm_s = Some(spd_rep.inner_wall_speed_mm_s.floor());
+                    vp.base_solid_infill_speed_mm_s =
+                        Some(spd_rep.internal_solid_infill_speed_mm_s.floor());
+                    vp.base_sparse_infill_speed_mm_s = Some(spd_rep.sparse_infill_speed_mm_s.floor());
+                    vp.base_gap_infill_speed_mm_s = Some(spd_rep.gap_infill_speed_mm_s.floor());
+                    vp.max_volumetric_speed_mm3s = Some(mvs);
+                    vp.base_outer_wall_width_mm = outer_wall_w;
+                    vp.base_inner_wall_width_mm = buildup_rep.recommended_inner_wall_line_width_mm;
+                    vp.base_solid_infill_width_mm =
+                        buildup_rep.recommended_internal_solid_infill_line_width_mm;
+                    vp.base_sparse_infill_width_mm =
+                        buildup_rep.recommended_sparse_infill_line_width_mm;
+                    vp.base_scarf_steps = seam_rep.seam_slope_steps;
+                    vp.scarf_min_length_mm = seam_rep.seam_slope_min_length_mm;
+                    vp.bands = vlh_targets;
+                    if let Ok(vrep) = solve_vlh_smooth_curve(&vp)
+                        && !vrep.bands.is_empty()
+                    {
+                        let non_lh_ranges: Vec<CustomLayerRangeSpec> = merged_custom_ranges
+                            .into_iter()
+                            .filter(|r| !r.options.contains_key("layer_height"))
+                            .collect();
+                        let mut smoothed_specs: Vec<CustomLayerRangeSpec> =
+                            vrep.bands.iter().map(push_band_opts).collect();
+                        smoothed_specs.extend(non_lh_ranges);
+                        merged_custom_ranges = smoothed_specs;
+                        if vrep.transition_bands_inserted > 0 {
+                            advisories.push(format!(
+                                "VLH cosine smoothing applied: {} transition bands (step ratio {:.2}x -> {:.2}x)",
+                                vrep.transition_bands_inserted,
+                                vrep.raw_max_step_ratio,
+                                vrep.smoothed_max_step_ratio
+                            ));
                         }
                     }
-                    auto_bands.sort_by(|a, b| a.min_z_mm.total_cmp(&b.min_z_mm));
                 }
-                auto_bands
-            };
-            if !vlh_targets.is_empty() {
-                let mut vp = VlhSmoothingParams::defaults_for(&mat_key, noz, dims[2]);
-                vp.bed_type = &bed_type;
-                vp.base_layer_height_mm = lh;
-                vp.initial_layer_height_mm = init_lh;
-                vp.base_outer_wall_speed_mm_s = spd_rep.outer_wall_speed_mm_s.floor().max(10.0);
-                vp.max_volumetric_speed_mm3s = Some(mvs);
-                vp.base_outer_wall_width_mm = outer_wall_w;
-                vp.base_inner_wall_width_mm = buildup_rep.recommended_inner_wall_line_width_mm;
-                vp.base_solid_infill_width_mm =
+            } else {
+                let mut ap = VlhAdaptiveParams::defaults_for(&mat_key, noz);
+                ap.bed_type = &bed_type;
+                ap.base_layer_height_mm = lh;
+                ap.initial_layer_height_mm = init_lh;
+                ap.emit_mode = VlhEmitMode::CoupledLcrOnly;
+                ap.base_outer_wall_speed_mm_s = spd_rep.outer_wall_speed_mm_s.floor().max(10.0);
+                ap.base_inner_wall_speed_mm_s = Some(spd_rep.inner_wall_speed_mm_s.floor());
+                ap.base_solid_infill_speed_mm_s =
+                    Some(spd_rep.internal_solid_infill_speed_mm_s.floor());
+                ap.base_sparse_infill_speed_mm_s = Some(spd_rep.sparse_infill_speed_mm_s.floor());
+                ap.base_gap_infill_speed_mm_s = Some(spd_rep.gap_infill_speed_mm_s.floor());
+                ap.max_volumetric_speed_mm3s = Some(mvs);
+                ap.base_outer_wall_width_mm = outer_wall_w;
+                ap.base_inner_wall_width_mm = buildup_rep.recommended_inner_wall_line_width_mm;
+                ap.base_solid_infill_width_mm =
                     buildup_rep.recommended_internal_solid_infill_line_width_mm;
-                vp.base_sparse_infill_width_mm =
+                ap.base_sparse_infill_width_mm =
                     buildup_rep.recommended_sparse_infill_line_width_mm;
-                vp.base_scarf_steps = seam_rep.seam_slope_steps;
-                vp.bands = vlh_targets;
-                if let Ok(vrep) = solve_vlh_smooth_curve(&vp)
-                    && !vrep.bands.is_empty()
+                ap.base_scarf_steps = seam_rep.seam_slope_steps;
+                ap.scarf_min_length_mm = seam_rep.seam_slope_min_length_mm;
+                ap.wall_loops = Some(wall_loops);
+                for &(lo, hi) in &bridge_seal_bands {
+                    if hi > lo + 0.05 {
+                        ap.locked_bands.push(VlhTargetBand {
+                            min_z_mm: lo,
+                            max_z_mm: hi,
+                            target_layer_height_mm: lh,
+                            locked: true,
+                            label: "bridge_seal_lock".into(),
+                        });
+                    }
+                }
+                if let Ok(arep) = solve_vlh_adaptive_for_mesh(&bed_mesh, &ap)
+                    && !arep.bands.is_empty()
                 {
                     let non_lh_ranges: Vec<CustomLayerRangeSpec> = merged_custom_ranges
                         .into_iter()
                         .filter(|r| !r.options.contains_key("layer_height"))
                         .collect();
-                    let mut smoothed_specs: Vec<CustomLayerRangeSpec> = Vec::new();
-                    for b in &vrep.bands {
-                        let mut opts_map = BTreeMap::new();
-                        opts_map.insert("extruder".into(), "0".into());
-                        opts_map.insert(
-                            "layer_height".into(),
-                            format!("{:.2}", b.layer_height_mm),
-                        );
-                        opts_map.insert(
-                            "outer_wall_line_width".into(),
-                            format!("{:.3}", b.outer_wall_line_width_mm),
-                        );
-                        opts_map.insert(
-                            "inner_wall_line_width".into(),
-                            format!("{:.3}", b.inner_wall_line_width_mm),
-                        );
-                        opts_map.insert(
-                            "internal_solid_infill_line_width".into(),
-                            format!("{:.3}", b.internal_solid_infill_line_width_mm),
-                        );
-                        opts_map.insert(
-                            "sparse_infill_line_width".into(),
-                            format!("{:.3}", b.sparse_infill_line_width_mm),
-                        );
-                        let ow_v = format!("{:.0}", b.outer_wall_speed_mm_s);
-                        let iw_v = format!("{:.0}", b.inner_wall_speed_mm_s);
-                        let sol_v = format!("{:.0}", b.internal_solid_infill_speed_mm_s);
-                        let sp_v = format!("{:.0}", b.sparse_infill_speed_mm_s);
-                        let gap_v = format!("{:.0}", b.gap_infill_speed_mm_s);
-                        opts_map.insert("outer_wall_speed".into(), format!("{ow_v},{ow_v},{ow_v}"));
-                        opts_map.insert("inner_wall_speed".into(), format!("{iw_v},{iw_v},{iw_v}"));
-                        opts_map.insert(
-                            "internal_solid_infill_speed".into(),
-                            format!("{sol_v},{sol_v},{sol_v}"),
-                        );
-                        opts_map.insert(
-                            "sparse_infill_speed".into(),
-                            format!("{sp_v},{sp_v},{sp_v}"),
-                        );
-                        opts_map.insert(
-                            "gap_infill_speed".into(),
-                            format!("{gap_v},{gap_v},{gap_v}"),
-                        );
-                        if let Some(sc_iw) = b.seam_slope_inner_walls {
-                            opts_map.insert(
-                                "seam_slope_inner_walls".into(),
-                                if sc_iw { "1" } else { "0" }.into(),
-                            );
-                        }
-                        if let Some(sc_sh) = b.seam_slope_start_height_pct {
-                            opts_map
-                                .insert("seam_slope_start_height".into(), format!("{sc_sh}%"));
-                        }
-                        if let Some(sc_st) = b.seam_slope_steps {
-                            opts_map.insert("seam_slope_steps".into(), sc_st.to_string());
-                        }
-                        smoothed_specs.push(CustomLayerRangeSpec {
-                            min_z: b.min_z_mm,
-                            max_z: b.max_z_mm,
-                            options: opts_map,
-                        });
-                    }
+                    let mut smoothed_specs: Vec<CustomLayerRangeSpec> =
+                        arep.bands.iter().map(push_band_opts).collect();
                     smoothed_specs.extend(non_lh_ranges);
                     merged_custom_ranges = smoothed_specs;
-                    if vrep.transition_bands_inserted > 0 {
-                        advisories.push(format!(
-                            "VLH cosine smoothing applied: {} transition bands (step ratio {:.2}x -> {:.2}x)",
-                            vrep.transition_bands_inserted,
-                            vrep.raw_max_step_ratio,
-                            vrep.smoothed_max_step_ratio
-                        ));
+                    if arep.emit_mode == VlhEmitMode::HybridProfilePlusEnvelopeLcr {
+                        lhp_knots = arep.profile_knots;
+                    }
+                    advisories.extend(arep.process_advisories.notes);
+                    if let Some(wl_w) = arep.process_advisories.high_wall_loop_warning {
+                        advisories.push(wl_w);
                     }
                 }
             }
@@ -1542,6 +1572,7 @@ pub fn analyze_and_plan_build(
                 bridge_seal_bands,
                 has_external_bridge,
                 custom_layer_ranges: merged_custom_ranges,
+                lhp_knots,
             })
         })
         .collect();
@@ -2019,6 +2050,7 @@ pub fn analyze_and_plan_build(
             extra_meta: rp.extra_meta,
             bridge_seal_bands: rp.bridge_seal_bands,
             custom_layer_ranges: rp.custom_layer_ranges,
+            lhp_knots: rp.lhp_knots,
         })
         .collect();
 

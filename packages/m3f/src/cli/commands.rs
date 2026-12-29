@@ -85,6 +85,7 @@ use crate::physics::mechanics_speed::{
 use crate::physics::thermal_bridge::{
     FlowRatioMode, evaluate_chamber_thermal_gate, evaluate_hdt_service_gate, solve_bridge_physics,
 };
+use crate::physics::vlh_adaptive::{VlhAdaptiveParams, VlhEmitMode, solve_vlh_adaptive_for_mesh};
 use crate::physics::vlh_smoothing::{VlhSmoothingParams, VlhTargetBand, solve_vlh_smooth_curve};
 use crate::rules::bambu_audit::audit_bambu_3mf_static;
 use crate::rules::profiles::{
@@ -3240,6 +3241,23 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
             } else {
                 45.0
             };
+            p.max_volumetric_speed_mm3s = args.max_volumetric_speed_mm3s;
+            p.base_inner_wall_speed_mm_s = args.base_iw_speed_mm_s;
+            p.base_solid_infill_speed_mm_s = args.base_sol_speed_mm_s;
+            p.base_sparse_infill_speed_mm_s = args.base_sp_speed_mm_s;
+            p.base_gap_infill_speed_mm_s = args.base_gap_speed_mm_s;
+            if let Some(iw_w) = args.base_iw_width_mm {
+                p.base_inner_wall_width_mm = iw_w;
+            }
+            if let Some(lw) = args.line_width_mm {
+                p.base_outer_wall_width_mm = lw;
+            }
+            if let Some(st) = args.base_scarf_steps {
+                p.base_scarf_steps = st;
+            }
+            if let Some(sl) = args.scarf_length_mm {
+                p.scarf_min_length_mm = sl;
+            }
             if let Some(ref spec) = args.bands_spec {
                 for item in spec.split(',') {
                     let t = item.trim();
@@ -3289,6 +3307,97 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                 });
             }
             let rep = solve_vlh_smooth_curve(&p)?;
+            serde_json::to_value(rep).map_err(|e| e.to_string())
+        })(),
+        "vlh-adaptive" | "adaptive-vlh" => (|| -> Result<Value, String> {
+            let input_path = args
+                .input_path
+                .as_deref()
+                .ok_or_else(|| "vlh-adaptive 必须指定 --input <mesh.step|stl|3mf>".to_string())?;
+            let meshes =
+                crate::builder::stl::load_meshes_from_file_with_tolerance(input_path, 0.02)?;
+            let mesh = meshes
+                .into_iter()
+                .next()
+                .map(|(_, m)| m)
+                .ok_or_else(|| format!("文件 {input_path:?} 未包含任何可用三角网格"))?;
+            let emit_mode = VlhEmitMode::parse_cli(&args.vlh_emit_mode).ok_or_else(|| {
+                format!(
+                    "非法 --emit-mode={:?}, 期望 coupled-lcr 或 hybrid",
+                    args.vlh_emit_mode
+                )
+            })?;
+            let mut p = VlhAdaptiveParams::defaults_for(&args.material, args.nozzle_diameter_mm);
+            p.bed_type = &args.bed_type;
+            p.base_layer_height_mm = args.layer_height_mm;
+            p.initial_layer_height_mm = args.layer_height_mm;
+            p.detail_speed_quality = args.vlh_quality;
+            p.smooth_radius_mm = args.vlh_smooth_radius_mm;
+            p.keep_min = args.vlh_keep_min;
+            p.emit_mode = emit_mode;
+            p.base_outer_wall_speed_mm_s = if args.speed_mm_s >= 30.0 {
+                args.speed_mm_s
+            } else {
+                40.0
+            };
+            p.max_volumetric_speed_mm3s = args.max_volumetric_speed_mm3s;
+            p.base_inner_wall_speed_mm_s = args.base_iw_speed_mm_s;
+            p.base_solid_infill_speed_mm_s = args.base_sol_speed_mm_s;
+            p.base_sparse_infill_speed_mm_s = args.base_sp_speed_mm_s;
+            p.base_gap_infill_speed_mm_s = args.base_gap_speed_mm_s;
+            if let Some(iw_w) = args.base_iw_width_mm {
+                p.base_inner_wall_width_mm = iw_w;
+            }
+            if let Some(lw) = args.line_width_mm {
+                p.base_outer_wall_width_mm = lw;
+            }
+            if let Some(st) = args.base_scarf_steps {
+                p.base_scarf_steps = st;
+            }
+            if let Some(sl) = args.scarf_length_mm {
+                p.scarf_min_length_mm = sl;
+            }
+            p.wall_loops = Some(args.wall_loops);
+            if let Some(ref spec) = args.bands_spec {
+                for item in spec.split(',') {
+                    let t = item.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    let cols: Vec<&str> = t.split(':').collect();
+                    if cols.len() < 3 {
+                        return Err(format!(
+                            "invalid --bands entry {t:?}; expected min_z:max_z:layer_h[:locked]"
+                        ));
+                    }
+                    let min_z: f64 = cols[0]
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("invalid min_z in --bands: {}", cols[0]))?;
+                    let max_z: f64 = cols[1]
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("invalid max_z in --bands: {}", cols[1]))?;
+                    let lh_t: f64 = cols[2]
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("invalid layer_h in --bands: {}", cols[2]))?;
+                    let locked = cols.get(3).is_some_and(|f| {
+                        matches!(
+                            f.trim().to_ascii_lowercase().as_str(),
+                            "1" | "true" | "locked" | "lock"
+                        )
+                    });
+                    p.locked_bands.push(VlhTargetBand {
+                        min_z_mm: min_z,
+                        max_z_mm: max_z,
+                        target_layer_height_mm: lh_t,
+                        locked,
+                        label: "cli_locked_band".into(),
+                    });
+                }
+            }
+            let rep = solve_vlh_adaptive_for_mesh(&mesh, &p)?;
             serde_json::to_value(rep).map_err(|e| e.to_string())
         })(),
         "bridge" => {
@@ -3660,6 +3769,7 @@ fn run_solve(args: &SolveArgs, lang: Lang, json_mode: bool) -> ExecOutput {
                 "vlh-safe-speed",
                 "vlh",
                 "vlh-smooth",
+                "vlh-adaptive",
                 "smooth-vlh",
                 "overhang-cooling",
                 "overhang",

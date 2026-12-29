@@ -35,7 +35,9 @@ pub fn format_solve_card_colored(
         "bottom" | "bottom-fusion" => render_bottom_fusion(material, val, lang, color),
         "bridge" => render_bridge(material, val, lang, color),
         "vlh" | "vlh-safe-speed" => render_vlh(material, val, lang, color),
-        "vlh-smooth" | "smooth-vlh" => render_vlh_smooth(material, val, lang, color),
+        "vlh-smooth" | "smooth-vlh" | "vlh-adaptive" | "adaptive-vlh" => {
+            render_vlh_smooth(material, val, lang, color)
+        }
         "speed" | "safe-speed" => render_speed(material, val, lang, color),
         "scarf" | "scarf-seam" => render_scarf(material, val, lang, color),
         "warping" => render_warping(material, val, lang, color),

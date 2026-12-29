@@ -1697,18 +1697,38 @@ fn phase3_real_print_failure_pf_20261221_0863965d_fixture_coverage() {
         r_sc.failures
     );
 
-    // Mutant 4 (SC-05 consistency): 0.20 mm disabling seam_slope_inner_walls still caught by SC-05
-    let r_sc05 = run_lcr_mutant(
-        "pf_bad_sc05.3mf",
+    // Mutant 4 (SCARF-STICKY-IW-01, supersedes old SC-05 for high-stickiness PETG-CF):
+    // 0.20 mm PETG-CF enabling seam_slope_inner_walls=1 must be rejected by SCARF-STICKY-IW-01; disabling must pass!
+    let r_sc_iw_bad = run_lcr_mutant(
+        "pf_bad_sc_iw_020.3mf",
+        r#"<?xml version="1.0" encoding="UTF-8"?><objects><object id="1"><range min_z="2.00" max_z="6.00">
+        <option opt_key="layer_height">0.20</option>
+        <option opt_key="seam_slope_inner_walls">1</option>
+        </range></object></objects>"#,
+    );
+    assert!(
+        !r_sc_iw_bad.passed
+            && r_sc_iw_bad
+                .failures
+                .iter()
+                .any(|f| f.contains("SCARF-STICKY-IW-01")),
+        "SCARF-STICKY-IW-01 must fire at 0.20 mm for PETG-CF when inner scarf is enabled, got: {:?}",
+        r_sc_iw_bad.failures
+    );
+    let r_sc_iw_ok = run_lcr_mutant(
+        "pf_ok_sc_iw_020.3mf",
         r#"<?xml version="1.0" encoding="UTF-8"?><objects><object id="1"><range min_z="2.00" max_z="6.00">
         <option opt_key="layer_height">0.20</option>
         <option opt_key="seam_slope_inner_walls">0</option>
         </range></object></objects>"#,
     );
     assert!(
-        !r_sc05.passed && r_sc05.failures.iter().any(|f| f.contains("SC-05")),
-        "SC-05 consistency check must fire at 0.20 mm, got: {:?}",
-        r_sc05.failures
+        !r_sc_iw_ok.failures.iter().any(|f| {
+            f.contains("layer_config_ranges")
+                && (f.contains("SCARF-STICKY-IW-01") || f.contains("SC-05"))
+        }),
+        "PETG-CF 0.20 mm LCR range with seam_slope_inner_walls=0 must not trigger SCARF-STICKY-IW-01/SC-05, got: {:?}",
+        r_sc_iw_ok.failures
     );
 
     // Mutant 5 (VLH-BUF-01): zero first-layer buffer (min_z=0.20 with k_first=1.034)

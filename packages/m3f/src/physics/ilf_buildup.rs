@@ -610,9 +610,9 @@ pub fn solve_anti_buildup_process_budget(
         } else {
             1.20
         }) * dn,
-        2,
+        3,
     );
-    let rec_sol_base = round_n(1.125 * dn, 2);
+    let rec_sol_base = round_n(1.125 * dn, 3);
 
     let iw_thin_aspect = if stickiness == MetalStickiness::High {
         3.50
@@ -1403,6 +1403,9 @@ pub fn derive_scarf_physics_closed_form(
     if max_steps_by_floor >= SEAM_SCARF_MIN_STEPS {
         n_steps = n_steps.min(max_steps_by_floor);
     }
+    if mkey == "bambu_petg_cf" {
+        n_steps = n_steps.clamp(SEAM_SCARF_MIN_STEPS, 15);
+    }
     let dl_actual = l_sc / (n_steps as f64);
 
     let eps_cap = ONE_MINUS_PI_OVER_4 * (h_nom / w_ow);
@@ -1432,7 +1435,12 @@ pub fn derive_scarf_physics_closed_form(
     let gap_raw = k_weld * f_flow * (eps_cap + eps_sw_lat + eps_plow);
     let gap_9p9 = k_weld * f_flow * (eps_cap + eps_sw_lat + eps_plow_9p9);
     let (g_lo, g_hi) = row.gap_range_pct;
-    let gap_rec = ((gap_raw * 100.0).round_ties_even() as i32).clamp(g_lo, g_hi);
+    let gap_cap_cf = if mkey == "bambu_petg_cf" && f_flow <= 0.985 {
+        g_hi.min(10)
+    } else {
+        g_hi
+    };
+    let gap_rec = ((gap_raw * 100.0).round_ties_even() as i32).clamp(g_lo, gap_cap_cf);
 
     Ok(ScarfPhysicsDerivation {
         material_table_key: mkey.to_string(),
@@ -1640,7 +1648,9 @@ pub fn solve_seam_concealment_budget(
         start_h_range = (start_h_range.0.max(8), start_h_range.1);
     }
 
+    let is_high_sticky = classify_material_metal_stickiness(material_id) == MetalStickiness::High;
     let thick_wall = wall_loops >= 3;
+    let inner_scarf_on = thick_wall && !is_high_sticky;
     let wall_seq = if thick_wall {
         "inner-outer-inner wall"
     } else {
@@ -1706,14 +1716,24 @@ pub fn solve_seam_concealment_budget(
         },
         DecisionNode {
             node_id: "S4_INNER_WALL_BACKING".into(),
-            condition: format!("wall_loops={wall_loops} >= 3 -> {thick_wall}"),
-            branch_taken: if thick_wall { "THICK_WALL_INNER_SCARF_ON".into() } else { "THIN_WALL_STANDARD".into() },
+            condition: format!("wall_loops={wall_loops} >= 3 -> {thick_wall}, high_stickiness={is_high_sticky}"),
+            branch_taken: if is_high_sticky {
+                "HIGH_STICKINESS_INNER_SCARF_OFF".into()
+            } else if thick_wall {
+                "THICK_WALL_INNER_SCARF_ON".into()
+            } else {
+                "THIN_WALL_STANDARD".into()
+            },
             parameter: "seam_slope_inner_walls/wall_sequence".into(),
             value: serde_json::json!({
-                "seam_slope_inner_walls": thick_wall,
+                "seam_slope_inner_walls": inner_scarf_on,
                 "wall_sequence": wall_seq,
             }),
-            rationale: "厚壁内墙斜接与内外内墙序".into(),
+            rationale: if is_high_sticky {
+                "高粘附材料全层高禁用内墙斜接缝，杜绝微米级碳纤刨削堆料 (SCARF-STICKY-IW-01)".into()
+            } else {
+                "厚壁内墙斜接与内外内墙序".into()
+            },
         },
         DecisionNode {
             node_id: "S5_WIPE_GLOSS_BALANCE".into(),
@@ -1741,7 +1761,7 @@ pub fn solve_seam_concealment_budget(
         scarf_angle_threshold_deg: SEAM_SCARF_ANGLE_THRESHOLD_DEFAULT_DEG,
         seam_slope_entire_loop: entire_eligible,
         entire_loop_scope: entire_scope.to_string(),
-        seam_slope_inner_walls: thick_wall,
+        seam_slope_inner_walls: inner_scarf_on,
         wall_sequence: wall_seq.to_string(),
         scarf_length_mm: scarf_len,
         seam_slope_steps: steps,

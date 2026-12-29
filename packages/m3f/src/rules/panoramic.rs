@@ -1843,10 +1843,10 @@ pub fn audit_panoramic_3mf_static(
             }
         }
         if let Some(mn) = eff_rmt_vals.into_iter().reduce(f64::min)
-            && mn < 1.0 - 1e-6
+            && mn < 0.80 - 1e-6
         {
             failures.push(format!(
-                "AST-07: 槽 {ex} 高粘附耗材 ({ft_ex}) 生效 retraction_minimum_travel={mn} mm < 1.0 mm (低于相邻壁距 ~0.5mm 将高频触发微距回抽+擦嘴+螺旋抬升震荡, 易甩出毛刺麻点并喂大热端积料; 请设 1.0..1.5 mm 兼顾零未抬升跨外墙)"
+                "AST-07: 槽 {ex} 高粘附耗材 ({ft_ex}) 生效 retraction_minimum_travel={mn} mm < 0.80 mm (低于相邻壁距 ~0.5mm 将高频触发微距回抽+擦嘴+抬升震荡, 易甩出毛刺麻点并喂大热端积料; 请设 0.80 mm 兼顾零未抬升跨外墙与 NOZ-02e)"
             ));
         }
 

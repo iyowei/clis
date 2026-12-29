@@ -191,6 +191,36 @@ pub struct RawGcodeTextMetrics {
     pub top_surface_shatter_segs: usize,
     pub top_surface_shatter_reversals: usize,
     pub top_surface_shatter_reversal_pct: f64,
+    #[serde(default)]
+    pub total_extrusion_len_m: f64,
+    #[serde(default)]
+    pub actual_wh_gt35_len_m: f64,
+    #[serde(default)]
+    pub actual_wh_gt40_len_m: f64,
+    #[serde(default)]
+    pub actual_lw_over_126dn_len_m: f64,
+    #[serde(default)]
+    pub actual_max_wh: f64,
+    #[serde(default)]
+    pub actual_max_lw_mm: f64,
+    #[serde(default)]
+    pub inner_wall_scarf_len_m: f64,
+    #[serde(default)]
+    pub wipe_block_count: usize,
+    #[serde(default)]
+    pub wipe_per_layer_p95: f64,
+    #[serde(default)]
+    pub q_gt_82pct_mvs_len_m: f64,
+    #[serde(default)]
+    pub q_gt_95_len_m: f64,
+    #[serde(default)]
+    pub max_inner_wall_speed_mm_s: f64,
+    #[serde(default)]
+    pub inner_wall_shear_p95_s_inv: f64,
+    #[serde(default)]
+    pub max_inner_wall_shear_s_inv: f64,
+    #[serde(default)]
+    pub max_iw_speed_jump_mm_s: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -207,6 +237,8 @@ pub struct GcodeTextKernelOptions {
     pub substantial_bridge_min_span_mm: f64,
     pub post_bridge_max_layers: usize,
     pub post_bridge_overspeed_mm_s: f64,
+    pub nozzle_diameter_mm: f64,
+    pub mvs_mm3s_limit: Option<f64>,
 }
 
 impl Default for GcodeTextKernelOptions {
@@ -224,6 +256,8 @@ impl Default for GcodeTextKernelOptions {
             substantial_bridge_min_span_mm: 4.0,
             post_bridge_max_layers: 4,
             post_bridge_overspeed_mm_s: 15.0,
+            nozzle_diameter_mm: 0.40,
+            mvs_mm3s_limit: None,
         }
     }
 }
@@ -408,6 +442,30 @@ pub fn analyze_gcode_text_core(
     let mut top_surface_prev_end_tan: Option<(f64, f64, f64)> = None;
     let mut top_surface_layer_stats: FxHashMap<(String, usize), (f64, usize, usize)> =
         FxHashMap::default();
+    let lw_126dn_cap = 1.26 * opts.nozzle_diameter_mm.max(0.20);
+    let q_82_thresh = opts.mvs_mm3s_limit.filter(|&v| v > 0.0).map(|m| 0.82 * m);
+    let mut total_extrusion_len_mm = 0.0_f64;
+    let mut actual_wh_gt35_len_mm = 0.0_f64;
+    let mut actual_wh_gt40_len_mm = 0.0_f64;
+    let mut actual_lw_over_126dn_len_mm = 0.0_f64;
+    let mut actual_max_wh = 0.0_f64;
+    let mut actual_max_lw_mm = 0.0_f64;
+    let mut inner_wall_scarf_len_mm = 0.0_f64;
+    let mut wipe_block_count = 0usize;
+    let mut cur_layer_wipes = 0usize;
+    let mut wipes_per_layer: Vec<(f64, f64)> = Vec::with_capacity(2048);
+    let mut q_gt_82pct_mvs_len_mm = 0.0_f64;
+    let mut q_gt_95_len_mm = 0.0_f64;
+    let mut max_inner_wall_speed_mm_s = 0.0_f64;
+    let mut max_inner_wall_shear_s_inv = 0.0_f64;
+    let mut iw_shear_samples: Vec<(f64, f64)> = Vec::with_capacity(16384);
+    let mut cur_layer_iw_spds_by_obj: std::collections::HashMap<&str, Vec<(f64, f64)>> =
+        std::collections::HashMap::new();
+    let mut prev_iw_spd_p50_by_obj: std::collections::HashMap<&str, (f64, f64, f64, bool)> =
+        std::collections::HashMap::new();
+    let mut last_bridge_layer_by_obj: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut max_iw_speed_jump_mm_s = 0.0_f64;
     let one_minus_pi_4 = 1.0 - PI / 4.0;
     let tau = 2.0 * PI;
 
@@ -450,7 +508,47 @@ pub fn analyze_gcode_text_core(
                         layer_outer_q_medians
                             .push(weighted_quantile(&mut cur_layer_outer_qs_all, 0.5));
                     }
+                    wipes_per_layer.push((cur_layer_wipes as f64, 1.0));
+                    for (oid_iw, mut spds_iw) in cur_layer_iw_spds_by_obj.drain() {
+                        let iw_tot_len: f64 = spds_iw.iter().map(|&(_, w)| w).sum();
+                        if !spds_iw.is_empty() && iw_tot_len >= 10.0 {
+                            let oid_h =
+                                obj_layer_h.get(oid_iw).copied().unwrap_or(cur_layer_base_h);
+                            let cur_is_brg_seal = last_bridge_layer_by_obj
+                                .get(oid_iw)
+                                .is_some_and(|&bl| layer_count.saturating_sub(bl) <= 3);
+                            let p50 = weighted_quantile(&mut spds_iw, 0.50);
+                            if let Some(&(prev_p50, prev_len, prev_h, prev_is_brg_seal)) =
+                                prev_iw_spd_p50_by_obj.get(oid_iw)
+                            {
+                                let len_ratio = iw_tot_len / prev_len.max(1e-6);
+                                let h_changed = (oid_h - prev_h).abs() > 0.005;
+                                let upward = p50 > prev_p50;
+                                // Exempt intentional BRG-SEAL-01 bridge/sealing slowdown layers (and their recovery)
+                                // as well as explicit >=0.23 mm bridge sandwich layers from VLH-SMOOTH-03 cliff checks.
+                                let bridge_exempt = cur_is_brg_seal
+                                    || prev_is_brg_seal
+                                    || oid_h >= 0.23 - 1e-6
+                                    || prev_h >= 0.23 - 1e-6;
+                                // Check VLH/band cliffs unconditionally on H change, upward jump, or large layers;
+                                // ignore cooling slowdowns on small constant-H pin/collar tips (< 120 mm).
+                                if !bridge_exempt
+                                    && (0.60..=1.65).contains(&len_ratio)
+                                    && (h_changed || upward || iw_tot_len >= 120.0)
+                                {
+                                    let dj = (p50 - prev_p50).abs();
+                                    if dj > max_iw_speed_jump_mm_s {
+                                        max_iw_speed_jump_mm_s = dj;
+                                    }
+                                }
+                            }
+                            prev_iw_spd_p50_by_obj
+                                .insert(oid_iw, (p50, iw_tot_len, oid_h, cur_is_brg_seal));
+                        }
+                    }
                 }
+                cur_layer_wipes = 0;
+                cur_layer_iw_spds_by_obj.clear();
                 cur_layer_outer_qs_steady.clear();
                 cur_layer_outer_qs_all.clear();
                 ow_z_up_len = 0.0;
@@ -492,6 +590,9 @@ pub fn analyze_gcode_text_core(
                 ow_z_up_len = 0.0;
                 ow_z_eq_tail_len = 0.0;
                 top_surface_prev_end_tan = None;
+            } else if in_body && line.starts_with("; WIPE_START") {
+                wipe_block_count += 1;
+                cur_layer_wipes += 1;
             } else if in_body && line.starts_with("; LINE_WIDTH:") {
                 if let Some(lw) = parse_f64_trim(&line["; LINE_WIDTH:".len()..])
                     && lw > 0.0
@@ -820,6 +921,71 @@ pub fn analyze_gcode_text_core(
                     } else if cur_feat == "Internal solid infill" && ds >= 0.5 {
                         internal_solid_qs.push((q, de));
                     }
+                    if q > 9.5 {
+                        q_gt_95_len_mm += ds;
+                    }
+                    if let Some(qt) = q_82_thresh
+                        && q > qt
+                    {
+                        q_gt_82pct_mvs_len_mm += ds;
+                    }
+                }
+                if ds > 1e-5 && layer_count >= 2 {
+                    total_extrusion_len_mm += ds;
+                    if cur_feat == "Inner wall" && has_z_tok && (nz - zc).abs() > 1e-6 {
+                        inner_wall_scarf_len_mm += ds;
+                    }
+                    let eff_h_gc = if cur_feat_lh > 0.01 {
+                        cur_feat_lh
+                    } else if !cur_obj_id.is_empty() {
+                        obj_layer_h
+                            .get(cur_obj_id)
+                            .copied()
+                            .unwrap_or(cur_layer_base_h)
+                    } else {
+                        cur_layer_base_h
+                    };
+                    if cur_feat == "Inner wall" && f_mm_min > 0.0 {
+                        let v_iw = f_mm_min / 60.0;
+                        if v_iw > max_inner_wall_speed_mm_s {
+                            max_inner_wall_speed_mm_s = v_iw;
+                        }
+                        if ds >= 0.5 {
+                            cur_layer_iw_spds_by_obj
+                                .entry(cur_obj_id)
+                                .or_default()
+                                .push((v_iw, ds));
+                        }
+                        if eff_h_gc >= 0.05 {
+                            let sr = v_iw / eff_h_gc;
+                            if sr > max_inner_wall_shear_s_inv {
+                                max_inner_wall_shear_s_inv = sr;
+                            }
+                            if ds >= 0.2 {
+                                iw_shear_samples.push((sr, ds));
+                            }
+                        }
+                    }
+                    if cur_line_w > 0.0 && !is_bridge_feat(cur_feat) {
+                        if cur_line_w > actual_max_lw_mm {
+                            actual_max_lw_mm = cur_line_w;
+                        }
+                        if cur_line_w > lw_126dn_cap + 1e-6 {
+                            actual_lw_over_126dn_len_mm += ds;
+                        }
+                        if eff_h_gc >= 0.05 && eff_h_gc <= 0.45 * opts.nozzle_diameter_mm + 1e-6 {
+                            let wh = cur_line_w / eff_h_gc;
+                            if wh > actual_max_wh {
+                                actual_max_wh = wh;
+                            }
+                            if wh > 3.5 + 1e-6 {
+                                actual_wh_gt35_len_mm += ds;
+                            }
+                            if wh > 4.0 + 1e-6 {
+                                actual_wh_gt40_len_mm += ds;
+                            }
+                        }
+                    }
                 }
                 if (cur_feat == "Outer wall" || cur_feat == "Inner wall")
                     && ds > 1e-5
@@ -876,6 +1042,9 @@ pub fn analyze_gcode_text_core(
                         };
                     let is_brg = is_bridge_feat(cur_feat);
                     let is_seal = is_sealing_feat(cur_feat);
+                    if is_brg {
+                        last_bridge_layer_by_obj.insert(oid_str.to_string(), layer_count);
+                    }
                     if is_brg || is_seal {
                         let layers_vec = obj_bridge_layers.entry(oid_str.to_string()).or_default();
                         let is_new_obj_layer = layers_vec
@@ -1306,6 +1475,38 @@ pub fn analyze_gcode_text_core(
         } else if cur_layer_outer_qs_all.len() >= 2 {
             layer_outer_q_medians.push(weighted_quantile(&mut cur_layer_outer_qs_all, 0.5));
         }
+        wipes_per_layer.push((cur_layer_wipes as f64, 1.0));
+        for (oid_iw, mut spds_iw) in cur_layer_iw_spds_by_obj.drain() {
+            let iw_tot_len: f64 = spds_iw.iter().map(|&(_, w)| w).sum();
+            if !spds_iw.is_empty() && iw_tot_len >= 10.0 {
+                let oid_h = obj_layer_h.get(oid_iw).copied().unwrap_or(cur_layer_base_h);
+                let cur_is_brg_seal = last_bridge_layer_by_obj
+                    .get(oid_iw)
+                    .is_some_and(|&bl| layer_count.saturating_sub(bl) <= 3);
+                let p50 = weighted_quantile(&mut spds_iw, 0.50);
+                if let Some(&(prev_p50, prev_len, prev_h, prev_is_brg_seal)) =
+                    prev_iw_spd_p50_by_obj.get(oid_iw)
+                {
+                    let len_ratio = iw_tot_len / prev_len.max(1e-6);
+                    let h_changed = (oid_h - prev_h).abs() > 0.005;
+                    let upward = p50 > prev_p50;
+                    let bridge_exempt = cur_is_brg_seal
+                        || prev_is_brg_seal
+                        || oid_h >= 0.23 - 1e-6
+                        || prev_h >= 0.23 - 1e-6;
+                    if !bridge_exempt
+                        && (0.60..=1.65).contains(&len_ratio)
+                        && (h_changed || upward || iw_tot_len >= 120.0)
+                    {
+                        let dj = (p50 - prev_p50).abs();
+                        if dj > max_iw_speed_jump_mm_s {
+                            max_iw_speed_jump_mm_s = dj;
+                        }
+                    }
+                }
+                prev_iw_spd_p50_by_obj.insert(oid_iw, (p50, iw_tot_len, oid_h, cur_is_brg_seal));
+            }
+        }
     }
 
     let (ow_q_p25, ow_q_p90, ow_q_ratio, has_ow_medians) = if !layer_outer_q_medians.is_empty() {
@@ -1639,6 +1840,16 @@ pub fn analyze_gcode_text_core(
     } else {
         0.0
     };
+    let wipe_per_layer_p95 = if !wipes_per_layer.is_empty() {
+        round_ndigits(weighted_quantile(&mut wipes_per_layer, 0.95), 100.0)
+    } else {
+        0.0
+    };
+    let inner_wall_shear_p95_s_inv = if !iw_shear_samples.is_empty() {
+        round_ndigits(weighted_quantile(&mut iw_shear_samples, 0.95), 10.0)
+    } else {
+        0.0
+    };
 
     let mut top_surface_shatter_object_id: Option<String> = None;
     let mut top_surface_shatter_layer = 0usize;
@@ -1725,5 +1936,20 @@ pub fn analyze_gcode_text_core(
         top_surface_shatter_segs,
         top_surface_shatter_reversals,
         top_surface_shatter_reversal_pct,
+        total_extrusion_len_m: round_ndigits(total_extrusion_len_mm / 1000.0, 10000.0),
+        actual_wh_gt35_len_m: round_ndigits(actual_wh_gt35_len_mm / 1000.0, 10000.0),
+        actual_wh_gt40_len_m: round_ndigits(actual_wh_gt40_len_mm / 1000.0, 10000.0),
+        actual_lw_over_126dn_len_m: round_ndigits(actual_lw_over_126dn_len_mm / 1000.0, 10000.0),
+        actual_max_wh: round_ndigits(actual_max_wh, 1000.0),
+        actual_max_lw_mm: round_ndigits(actual_max_lw_mm, 1000.0),
+        inner_wall_scarf_len_m: round_ndigits(inner_wall_scarf_len_mm / 1000.0, 10000.0),
+        wipe_block_count,
+        wipe_per_layer_p95,
+        q_gt_82pct_mvs_len_m: round_ndigits(q_gt_82pct_mvs_len_mm / 1000.0, 10000.0),
+        q_gt_95_len_m: round_ndigits(q_gt_95_len_mm / 1000.0, 10000.0),
+        max_inner_wall_speed_mm_s: round_ndigits(max_inner_wall_speed_mm_s, 100.0),
+        inner_wall_shear_p95_s_inv,
+        max_inner_wall_shear_s_inv: round_ndigits(max_inner_wall_shear_s_inv, 10.0),
+        max_iw_speed_jump_mm_s: round_ndigits(max_iw_speed_jump_mm_s, 100.0),
     }
 }

@@ -2882,7 +2882,7 @@ pub fn audit_six_pillars_static(
                 {
                     eff_ow_lim = 78.0_f64.min(v_out_lim * (safe_lh_g / lh_here.max(0.06)));
                 }
-                if lh_here <= VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO * nozzle_d_spd + 1e-6 {
+                if lh_here < 0.50 * nozzle_d_spd - 1e-6 {
                     let sqz_ow = slot_spd_specs
                         .iter()
                         .filter_map(|s_i| {
@@ -2971,18 +2971,36 @@ pub fn audit_six_pillars_static(
                     }
                 }
             }
-            for (sk, lim) in [
-                ("inner_wall_speed", v_in_lim),
-                ("sparse_infill_speed", v_sp_lim),
-                ("internal_solid_infill_speed", v_sol_lim),
-                ("gap_infill_speed", v_gap_lim),
+            for (sk, feat_k, lim) in [
+                ("inner_wall_speed", "inner_wall", v_in_lim),
+                ("sparse_infill_speed", "sparse_infill", v_sp_lim),
+                ("internal_solid_infill_speed", "internal_solid", v_sol_lim),
+                ("gap_infill_speed", "gap_infill", v_gap_lim),
             ] {
+                let mut eff_int_lim = lim;
+                if lh_here < 0.50 * nozzle_d_spd - 1e-6
+                    && let Some(c) = slot_spd_specs
+                        .iter()
+                        .filter_map(|s_i| {
+                            calc_vlh_squeeze_speed_cap(
+                                s_i.material_key,
+                                lh_here,
+                                nozzle_d_spd,
+                                feat_k,
+                            )
+                            .ok()
+                            .flatten()
+                        })
+                        .reduce(f64::min)
+                {
+                    eff_int_lim = eff_int_lim.min(c);
+                }
                 if let Some(vals) = get_list(sk) {
                     for (idx_v, rv) in vals.iter().enumerate() {
                         let (fv, is_pct) = parse_speed_or_pct(rv, None);
-                        if fv.is_none_or(|v| is_pct || v <= 0.0 || v > lim + 2.0) {
+                        if fv.is_none_or(|v| is_pct || v <= 0.0 || v > eff_int_lim + 2.0) {
                             out.push(format!(
-                                    "SPD-04: {carrier} {sk}[{idx_v}]={rv:?} > 安全提速上限 {lim:.1} mm/s (H={lh_here} mm, 含夏季降额/MVS 约束)"
+                                    "SPD-04: {carrier} {sk}[{idx_v}]={rv:?} > 安全提速上限 {eff_int_lim:.1} mm/s (H={lh_here} mm, 含夏季降额/MVS/连续挤压约束)"
                                 ));
                         }
                     }

@@ -510,6 +510,7 @@ pub fn make_bambu_audit_policy(profile: AuditProfile) -> BambuAuditPolicy {
             enforce_post_bridge_narrow_lock_width: true,
             min_layer_time_s: Some(3.5),
             forbid_mid_air_extrusion: true,
+            max_unhopped_outer_wall_crossings: Some(0),
             enforce_machine_baseline: true,
             enforce_structural_slicing_strength: true,
             min_wall_loops: Some(3),
@@ -867,6 +868,7 @@ pub fn make_universal_preflight_policy(
     BambuAuditPolicy {
         forbid_brim,
         forbid_support,
+        max_unhopped_outer_wall_crossings: Some(0),
         max_gap_infill_pct: 1.0,
         enforce_material_volumetric_caps: true,
         enforce_stock_filaments: false,

@@ -119,6 +119,14 @@ pub fn build_slice_audit_receipt(
                 json!(round_n(pl.outer_scarf_median_step_mm, 4)),
             );
             m.insert(
+                "outer_scarf_straight_median_step_mm".into(),
+                json!(round_n(pl.outer_scarf_straight_median_step_mm, 4)),
+            );
+            m.insert(
+                "outer_scarf_straight_step_count".into(),
+                json!(pl.outer_scarf_straight_step_count),
+            );
+            m.insert(
                 "entire_loop_misuse_count".into(),
                 json!(pl.entire_loop_misuse_count),
             );
@@ -224,6 +232,65 @@ pub fn build_slice_audit_receipt(
             m.insert(
                 "hull_line_max_jump_ratio".into(),
                 json!(round_n(pl.hull_line_max_jump_ratio, 3)),
+            );
+            m.insert(
+                "total_extrusion_len_m".into(),
+                json!(round_n(pl.total_extrusion_len_m, 4)),
+            );
+            m.insert(
+                "actual_wh_gt35_len_m".into(),
+                json!(round_n(pl.actual_wh_gt35_len_m, 4)),
+            );
+            m.insert(
+                "actual_wh_gt40_len_m".into(),
+                json!(round_n(pl.actual_wh_gt40_len_m, 4)),
+            );
+            m.insert(
+                "actual_lw_over_126dn_len_m".into(),
+                json!(round_n(pl.actual_lw_over_126dn_len_m, 4)),
+            );
+            m.insert("actual_max_wh".into(), json!(round_n(pl.actual_max_wh, 3)));
+            m.insert(
+                "actual_max_lw_mm".into(),
+                json!(round_n(pl.actual_max_lw_mm, 3)),
+            );
+            m.insert(
+                "inner_wall_scarf_len_m".into(),
+                json!(round_n(pl.inner_wall_scarf_len_m, 4)),
+            );
+            m.insert("wipe_block_count".into(), json!(pl.wipe_block_count));
+            m.insert(
+                "wipe_per_layer_p95".into(),
+                json!(round_n(pl.wipe_per_layer_p95, 2)),
+            );
+            m.insert(
+                "q_gt_82pct_mvs_len_m".into(),
+                json!(round_n(pl.q_gt_82pct_mvs_len_m, 4)),
+            );
+            m.insert("q_gt_95_len_m".into(), json!(round_n(pl.q_gt_95_len_m, 4)));
+            m.insert(
+                "max_inner_wall_speed_mm_s".into(),
+                json!(round_n(pl.max_inner_wall_speed_mm_s, 2)),
+            );
+            m.insert(
+                "slope_prefix_solid_scrapes".into(),
+                json!(pl.slope_prefix_solid_scrapes),
+            );
+            m.insert(
+                "slope_prefix_solid_scrape_length_mm".into(),
+                json!(round_n(pl.slope_prefix_solid_scrape_length_mm, 2)),
+            );
+            m.insert(
+                "inner_wall_shear_p95_s_inv".into(),
+                json!(round_n(pl.inner_wall_shear_p95_s_inv, 1)),
+            );
+            m.insert(
+                "max_inner_wall_shear_s_inv".into(),
+                json!(round_n(pl.max_inner_wall_shear_s_inv, 1)),
+            );
+            m.insert(
+                "max_iw_speed_jump_mm_s".into(),
+                json!(round_n(pl.max_iw_speed_jump_mm_s, 2)),
             );
             m.insert("slicer_warnings".into(), json!(pl.slicer_warnings));
             m.insert("failures".into(), json!(pl.failures));

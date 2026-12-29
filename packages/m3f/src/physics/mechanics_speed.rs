@@ -1564,23 +1564,20 @@ pub fn calc_vlh_min_safe_layer_height_mm(
     Ok(round_n(ratio * dn, 4))
 }
 
-pub fn calc_vlh_squeeze_speed_cap(
+pub fn calc_continuous_squeeze_speed_cap(
     material_id: &str,
     layer_height_mm: f64,
     nozzle_diameter_mm: f64,
     feature: &str,
-) -> Result<Option<f64>, String> {
+) -> Result<f64, String> {
     let h = require_finite("layer_height_mm", layer_height_mm)?;
     let dn = require_finite("nozzle_diameter_mm", nozzle_diameter_mm)?;
     if h <= 0.0 || dn <= 0.0 {
         return Err("layer_height_mm 与 nozzle_diameter_mm 必须 > 0".into());
     }
-    if h > VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO * dn + 1e-6 {
-        return Ok(None);
-    }
     let stick = classify_material_metal_stickiness(material_id);
     let gamma_max = match (stick, feature) {
-        (MetalStickiness::High, "outer_wall") => 560.0,
+        (MetalStickiness::High, "outer_wall") => 550.0,
         (MetalStickiness::High, "inner_wall") => 550.0,
         (MetalStickiness::High, "internal_solid") => 500.0,
         (MetalStickiness::High, "sparse_infill") => 625.0,
@@ -1600,7 +1597,26 @@ pub fn calc_vlh_squeeze_speed_cap(
     let h_ref_thin = 0.30 * dn;
     let ultra_thin_factor = (h / h_ref_thin.max(1e-9)).min(1.0);
     let v_cap = gamma_max * h * (0.40 / dn) * ultra_thin_factor;
-    Ok(Some(round_n(v_cap.max(15.0), 2)))
+    Ok(round_n(v_cap.max(15.0), 2))
+}
+
+pub fn calc_vlh_squeeze_speed_cap(
+    material_id: &str,
+    layer_height_mm: f64,
+    nozzle_diameter_mm: f64,
+    feature: &str,
+) -> Result<Option<f64>, String> {
+    let h = require_finite("layer_height_mm", layer_height_mm)?;
+    let dn = require_finite("nozzle_diameter_mm", nozzle_diameter_mm)?;
+    if h <= 0.0 || dn <= 0.0 {
+        return Err("layer_height_mm 与 nozzle_diameter_mm 必须 > 0".into());
+    }
+    // Continuously active for all heights strictly below base layer height (0.50 * D_n)
+    // so 0.16 / 0.18 mm transition bands never overshoot 0.20 mm baseline speeds.
+    if h >= 0.50 * dn - 1e-6 {
+        return Ok(None);
+    }
+    calc_continuous_squeeze_speed_cap(material_id, h, dn, feature).map(Some)
 }
 
 pub fn calc_vlh_thin_layer_widths(
@@ -1617,26 +1633,33 @@ pub fn calc_vlh_thin_layer_widths(
     if h <= 0.0 || dn <= 0.0 {
         return Err("layer_height_mm 与 nozzle_diameter_mm 必须 > 0".into());
     }
+    let stick = classify_material_metal_stickiness(material_id);
     let mut out = BTreeMap::new();
-    if h > VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO * dn + 1e-6 {
-        out.insert("outer_wall_line_width", round_n(base_outer_width_mm, 2));
-        out.insert("inner_wall_line_width", round_n(base_inner_width_mm, 2));
+    let active_ratio = if stick == MetalStickiness::High {
+        0.45
+    } else {
+        VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO
+    };
+    if h > active_ratio * dn + 1e-6 {
+        out.insert("outer_wall_line_width", round_n(base_outer_width_mm, 3));
+        out.insert("inner_wall_line_width", round_n(base_inner_width_mm, 3));
         out.insert(
             "internal_solid_infill_line_width",
-            round_n(base_solid_width_mm, 2),
+            round_n(base_solid_width_mm, 3),
         );
-        out.insert("sparse_infill_line_width", round_n(base_sparse_width_mm, 2));
+        out.insert("sparse_infill_line_width", round_n(base_sparse_width_mm, 3));
         return Ok(out);
     }
-    let (ar_ow, ar_in) = match classify_material_metal_stickiness(material_id) {
+    let (ar_ow, ar_in) = match stick {
         MetalStickiness::High => (3.20, 3.05),
         MetalStickiness::Medium => (3.65, 3.55),
         MetalStickiness::Low => (3.85, 3.75),
     };
     let clamp_w = |base_w: f64, ar_cap: f64, min_ratio: f64| -> f64 {
         let floor_w = round_n(min_ratio * dn, 2);
-        let ceil_w = base_w.min(((ar_cap * h * 100.0 + 1e-9).floor()) / 100.0);
-        round_n(base_w.min(floor_w.max(ceil_w)), 2)
+        let q_step = if h <= 0.125 { 100.0 } else { 200.0 };
+        let ceil_w = base_w.min(((ar_cap * h * q_step + 1e-9).floor()) / q_step);
+        round_n(base_w.min(floor_w.max(ceil_w)), 3)
     };
     out.insert(
         "outer_wall_line_width",
@@ -1668,7 +1691,7 @@ pub fn calc_vlh_scarf_clearance_override(
         return Err("layer_height_mm 与 nozzle_diameter_mm 必须 > 0".into());
     }
     let stick = classify_material_metal_stickiness(material_id);
-    if h > VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO * dn + 1e-6 || stick != MetalStickiness::High {
+    if stick != MetalStickiness::High {
         return Ok(None);
     }
     let mat = get_material_profile(material_id)?;
@@ -1679,8 +1702,15 @@ pub fn calc_vlh_scarf_clearance_override(
         VLH_SCARF_MIN_CLEARANCE_NEAT_UM
     };
     let pct_req = ((h0_min_um / (h * 1000.0)) * 100.0 - 1e-9).ceil() as i32;
+    let base_min_pct = if h <= VLH_THIN_LAYER_MAX_H_NOZZLE_RATIO * dn + 1e-6 {
+        12
+    } else if is_cf {
+        15
+    } else {
+        8
+    };
     let dyn_max_pct = (VLH_SCARF_THIN_MAX_PCT as i32).max(pct_req.min(40));
-    let pct_clamped = pct_req.clamp(12, dyn_max_pct);
+    let pct_clamped = pct_req.clamp(base_min_pct, dyn_max_pct);
     Ok(Some((false, format!("{pct_clamped}%"))))
 }
 
@@ -2498,6 +2528,7 @@ pub fn solve_safe_speed_budget(p: &SafeSpeedParams<'_>) -> Result<SafeSpeedBudge
      -> Result<(f64, f64, f64, f64, f64), String> {
         let s_in = calc_rounded_rect_spacing(wi, lh)?;
         let s_sp = calc_rounded_rect_spacing(wsp, lh)?;
+        let s_sol = calc_rounded_rect_spacing(wso, lh)?;
         let s_gp = calc_rounded_rect_spacing(wg, lh)?;
         let mut vi = spec
             .kin_inner_mm_s
@@ -2507,25 +2538,66 @@ pub fn solve_safe_speed_budget(p: &SafeSpeedParams<'_>) -> Result<SafeSpeedBudge
             .min((eta_sp * phi_amb * mvs) / (s_sp * lh).max(1e-9));
         let mut vo = spec
             .kin_solid_mm_s
-            .min((eta_sol * phi_amb * mvs) / (wso * lh).max(1e-9));
+            .min((eta_sol * phi_amb * mvs) / (s_sol * lh).max(1e-9));
         let mut vg = spec
             .kin_gap_mm_s
             .min((eta_gap * phi_amb * mvs) / (s_gp * lh).max(1e-9));
-        if let Some(c) = calc_vlh_squeeze_speed_cap(p.material_id, lh, d_noz, "inner_wall")? {
+        let non_04_noz = (d_noz - 0.40).abs() > 0.05;
+        let c_in = if non_04_noz && lh <= 0.50 * d_noz + 1e-6 {
+            Some(calc_continuous_squeeze_speed_cap(
+                p.material_id,
+                lh,
+                d_noz,
+                "inner_wall",
+            )?)
+        } else {
+            calc_vlh_squeeze_speed_cap(p.material_id, lh, d_noz, "inner_wall")?
+        };
+        let c_sp = if non_04_noz && lh <= 0.50 * d_noz + 1e-6 {
+            Some(calc_continuous_squeeze_speed_cap(
+                p.material_id,
+                lh,
+                d_noz,
+                "sparse_infill",
+            )?)
+        } else {
+            calc_vlh_squeeze_speed_cap(p.material_id, lh, d_noz, "sparse_infill")?
+        };
+        let c_sol = if non_04_noz && lh <= 0.50 * d_noz + 1e-6 {
+            Some(calc_continuous_squeeze_speed_cap(
+                p.material_id,
+                lh,
+                d_noz,
+                "internal_solid",
+            )?)
+        } else {
+            calc_vlh_squeeze_speed_cap(p.material_id, lh, d_noz, "internal_solid")?
+        };
+        let c_gap = if non_04_noz && lh <= 0.50 * d_noz + 1e-6 {
+            Some(calc_continuous_squeeze_speed_cap(
+                p.material_id,
+                lh,
+                d_noz,
+                "gap_infill",
+            )?)
+        } else {
+            calc_vlh_squeeze_speed_cap(p.material_id, lh, d_noz, "gap_infill")?
+        };
+        if let Some(c) = c_in {
             vi = vi.min(c);
         }
-        if let Some(c) = calc_vlh_squeeze_speed_cap(p.material_id, lh, d_noz, "sparse_infill")? {
+        if let Some(c) = c_sp {
             vs = vs.min(c);
         }
-        if let Some(c) = calc_vlh_squeeze_speed_cap(p.material_id, lh, d_noz, "internal_solid")? {
+        if let Some(c) = c_sol {
             vo = vo.min(c);
         }
-        if let Some(c) = calc_vlh_squeeze_speed_cap(p.material_id, lh, d_noz, "gap_infill")? {
+        if let Some(c) = c_gap {
             vg = vg.min(c);
         }
         let peak_q = (s_in * lh * vi)
             .max(s_sp * lh * vs)
-            .max(wso * lh * vo)
+            .max(s_sol * lh * vo)
             .max(s_gp * lh * vg)
             / mvs.max(1e-9);
         Ok((vi, vs, vo, vg, peak_q))

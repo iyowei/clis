@@ -156,6 +156,10 @@ pub struct PlateGcodeMetrics {
     pub unhopped_solid_surface_scrapes: usize,
     #[serde(default)]
     pub unhopped_solid_scrape_length_mm: f64,
+    #[serde(default)]
+    pub slope_prefix_solid_scrapes: usize,
+    #[serde(default)]
+    pub slope_prefix_solid_scrape_length_mm: f64,
     pub qualifying_outer_wall_loops: usize,
     pub scarf_active_outer_loop_pct: f64,
     pub wipe_active_outer_loop_pct: f64,
@@ -164,6 +168,10 @@ pub struct PlateGcodeMetrics {
     pub scarf_required_active_pct: f64,
     pub inner_wall_scarf_active_pct: f64,
     pub outer_scarf_median_step_mm: f64,
+    #[serde(default)]
+    pub outer_scarf_straight_median_step_mm: f64,
+    #[serde(default)]
+    pub outer_scarf_straight_step_count: usize,
     pub entire_loop_misuse_count: usize,
     pub scarf_slope_large_loop_count: usize,
     pub scarf_actual_length_p10_mm: f64,
@@ -216,6 +224,36 @@ pub struct PlateGcodeMetrics {
     pub ila_as_printed_ratio: Option<f64>,
     pub hull_line_max_jump_ratio: f64,
     pub panoramic_advisories: Vec<String>,
+    #[serde(default)]
+    pub total_extrusion_len_m: f64,
+    #[serde(default)]
+    pub actual_wh_gt35_len_m: f64,
+    #[serde(default)]
+    pub actual_wh_gt40_len_m: f64,
+    #[serde(default)]
+    pub actual_lw_over_126dn_len_m: f64,
+    #[serde(default)]
+    pub actual_max_wh: f64,
+    #[serde(default)]
+    pub actual_max_lw_mm: f64,
+    #[serde(default)]
+    pub inner_wall_scarf_len_m: f64,
+    #[serde(default)]
+    pub wipe_block_count: usize,
+    #[serde(default)]
+    pub wipe_per_layer_p95: f64,
+    #[serde(default)]
+    pub q_gt_82pct_mvs_len_m: f64,
+    #[serde(default)]
+    pub q_gt_95_len_m: f64,
+    #[serde(default)]
+    pub max_inner_wall_speed_mm_s: f64,
+    #[serde(default)]
+    pub inner_wall_shear_p95_s_inv: f64,
+    #[serde(default)]
+    pub max_inner_wall_shear_s_inv: f64,
+    #[serde(default)]
+    pub max_iw_speed_jump_mm_s: f64,
 }
 
 pub fn extract_slicer_warnings(
@@ -422,6 +460,15 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         substantial_bridge_min_span_mm: 4.0,
         post_bridge_max_layers: 4,
         post_bridge_overspeed_mm_s: pol.max_post_bridge_sealing_p95_speed_mm_s,
+        nozzle_diameter_mm: if inp.nozzle_diameter_mm > 0.0 {
+            inp.nozzle_diameter_mm
+        } else {
+            0.40
+        },
+        mvs_mm3s_limit: inp
+            .effective_volumetric_limit_mm3s
+            .or(inp.declared_volumetric_limit_mm3s)
+            .or(inp.material_volumetric_cap_mm3s),
     };
     // Pre-compute G-code geometry policy & kick off text + geometry scans concurrently across cores.
     let eff_plate_mat_early = inp
@@ -462,6 +509,13 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
             None
         },
         z_hop_safe_mm: pol.z_hop_safe_mm,
+        min_travel_length_mm: if is_cf_or_gf_early
+            || classify_material_metal_stickiness(eff_plate_mat_early) == MetalStickiness::High
+        {
+            0.8
+        } else {
+            2.0
+        },
         min_scarf_active_outer_loop_pct: pol.min_scarf_active_outer_loop_pct,
         scarf_min_loop_length_mm: pol.scarf_min_loop_length_mm,
         scarf_angle_threshold_deg: inp.scarf_angle_threshold_deg,
@@ -1539,6 +1593,115 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
             raw.solid_infill_overpack_e_pct, raw.solid_infill_flow_pack_p95
         ));
     }
+
+    // Plate object count (shared by NOZ-05 per-object wipe normalization and 5015 blower tau_fan check)
+    let mut gcode_oids: BTreeSet<&str> = BTreeSet::new();
+    if !gcode_text.is_empty() {
+        for ln in gcode_text.lines() {
+            if let Some(rest) = ln.strip_prefix("; OBJECT_ID:") {
+                let s = rest.trim();
+                if !s.is_empty() && s != "-1" {
+                    gcode_oids.insert(s);
+                }
+            }
+        }
+    }
+    let plate_obj_count = obj_name_map
+        .len()
+        .max(gcode_oids.len())
+        .max(inp.expected_plate_object_count);
+    let n_objs_fan = plate_obj_count.max(1) as f64;
+
+    // VLH-W-GC-01, SC-13, VLH-SMOOTH-03 (inner-wall shear/jump), and NOZ-05 (overnight cumulative exposure)
+    let is_high_stick_or_cf_s2 = eff_plate_mat.to_ascii_uppercase().contains("CF")
+        || eff_plate_mat.to_ascii_uppercase().contains("GF")
+        || classify_material_metal_stickiness(eff_plate_mat) == MetalStickiness::High
+        || sinfo.filament_types.iter().any(|ft| {
+            let fu = ft.to_ascii_uppercase();
+            fu.contains("CF")
+                || fu.contains("GF")
+                || classify_material_metal_stickiness(ft) == MetalStickiness::High
+        });
+    if is_high_stick_or_cf_s2 && raw.total_extrusion_len_m > 0.05 {
+        // VLH-W-GC-01: Real sliced LINE_WIDTH / LAYER_HEIGHT aspect guard (catches Arachne & narrow solid)
+        let wh35_lim = 2.0_f64.max(0.003 * raw.total_extrusion_len_m);
+        let lw126_lim = 0.03 * raw.total_extrusion_len_m;
+        if raw.actual_wh_gt40_len_m > 0.05 + 1e-6
+            || raw.actual_wh_gt35_len_m > wh35_lim + 1e-6
+            || raw.actual_lw_over_126dn_len_m > lw126_lim + 1e-6
+        {
+            failures.push(format!(
+                "VLH-W-GC-01: 盘 {plate_id}: 实切薄层超宽/Arachne膨胀超限 (W/H>4.0 长度 {:.2} m > 0.05 m, W/H>3.5 长度 {:.2} m > {wh35_lim:.2} m, LW>1.26*Dn 长度 {:.2} m > {lw126_lim:.2} m; max W/H={:.2}, max LW={:.3} mm), 请设 wall_distribution_count=1 与 detect_narrow_internal_solid_infill=0",
+                raw.actual_wh_gt40_len_m,
+                raw.actual_wh_gt35_len_m,
+                raw.actual_lw_over_126dn_len_m,
+                raw.actual_max_wh,
+                raw.actual_max_lw_mm
+            ));
+        }
+
+        // VLH-SMOOTH-03 upgrade: real inner-wall Couette shear rate P95 & adjacent layer speed jump
+        let mut sm03_parts: Vec<String> = Vec::new();
+        if raw.inner_wall_shear_p95_s_inv > 600.0 + 1e-6 {
+            sm03_parts.push(format!(
+                "IW γ̇_p95={:.1} s⁻¹ > 600 s⁻¹",
+                raw.inner_wall_shear_p95_s_inv
+            ));
+        }
+        if raw.max_iw_speed_jump_mm_s > 25.0 + 1e-6 {
+            sm03_parts.push(format!(
+                "max ΔV_iw={:.1} mm/s > 25 mm/s",
+                raw.max_iw_speed_jump_mm_s
+            ));
+        }
+        if !sm03_parts.is_empty() {
+            failures.push(format!(
+                "VLH-SMOOTH-03: 盘 {plate_id}: 实切内墙剪切率/速度突变超限 ({})",
+                sm03_parts.join(", ")
+            ));
+        }
+
+        // NOZ-05: Overnight / tall-part cumulative thermal & wipe exposure guard
+        // Normalize wipe density by plate object count (matching overhang/fan checks below) so a
+        // 20-bin Gridfinity plate is judged per object while a 1-object overnight shell/honeycomb
+        // (e.g. 697 wipes/layer on 1 object) remains strictly blocked.
+        let is_overnight =
+            sinfo.prediction_s.is_some_and(|s| s >= 21_600) || raw.layer_count >= 500;
+        if is_overnight {
+            let mvs_n05 = mvs_ref_srf.unwrap_or(11.5);
+            let q_iw_cap = 0.80 * mvs_n05;
+            let q82_lim = 0.02 * raw.total_extrusion_len_m;
+            let wipe_per_obj_p95 = raw.wipe_per_layer_p95 / n_objs_fan;
+            let mut n05_parts: Vec<String> = Vec::new();
+            if raw.inner_wall_q_p95_mm3_s > q_iw_cap + 0.05 {
+                n05_parts.push(format!(
+                    "IW_Q95={:.2} > {q_iw_cap:.2} mm³/s [0.80*MVS]",
+                    raw.inner_wall_q_p95_mm3_s
+                ));
+            }
+            if raw.q_gt_82pct_mvs_len_m > q82_lim + 1e-6 {
+                n05_parts.push(format!(
+                    "Q>0.82*MVS={:.2} > {q82_lim:.2} m",
+                    raw.q_gt_82pct_mvs_len_m
+                ));
+            }
+            if wipe_per_obj_p95 > 20.0 + 1e-6 && raw.wipe_block_count > 10_000 {
+                n05_parts.push(format!(
+                    "wipe_p95={:.1}/件·层 ({:.1}/层 ÷ {} 件) > 20/件·层 且总擦嘴 {} > 10,000",
+                    wipe_per_obj_p95,
+                    raw.wipe_per_layer_p95,
+                    n_objs_fan as usize,
+                    raw.wipe_block_count
+                ));
+            }
+            if !n05_parts.is_empty() {
+                failures.push(format!(
+                    "NOZ-05: 盘 {plate_id}: 过夜长耗时累积暴露超限 ({}), 请降 wall_loops/inner_wall_speed 并关内墙斜接缝",
+                    n05_parts.join(", ")
+                ));
+            }
+        }
+    }
     if pol.enforce_structural_slicing_strength
         && raw.inner_w_e_sum > 5.0
         && raw.mean_iw_weld > 0.0
@@ -1566,21 +1729,52 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         None
     };
 
-    // 5015 blower tau_fan = 2.0s dual criterion
-    let mut plate_obj_count = obj_name_map.len();
-    if plate_obj_count == 0 && !gcode_text.is_empty() {
-        let mut gcode_oids: BTreeSet<&str> = BTreeSet::new();
-        for ln in gcode_text.lines() {
-            if let Some(rest) = ln.strip_prefix("; OBJECT_ID:") {
-                let s = rest.trim();
-                if !s.is_empty() && s != "-1" {
-                    gcode_oids.insert(s);
-                }
-            }
+    // SC-13: Inner-wall scarf ban & mesh-invariant straight-wall outer scarf step floor (requires geom_rep)
+    // Bambu Studio inserts Z-moves at every STL polyline vertex along curved walls (making raw
+    // len/n_steps track chord tessellation instead of seam_slope_steps). Check outer scarf step
+    // length on collinear G1 straight-wall segments (>= 10 samples) while keeping inner-wall scarf
+    // ban 100% unconditional across all geometries.
+    if is_high_stick_or_cf_s2 && raw.total_extrusion_len_m > 0.05 {
+        let iw_sc_pct = geom_rep
+            .as_ref()
+            .map_or(0.0, |g| g.inner_wall_scarf_active_pct);
+        let ow_sc_straight_step = geom_rep
+            .as_ref()
+            .map_or(0.0, |g| g.outer_scarf_straight_median_step_mm);
+        let ow_sc_straight_cnt = geom_rep
+            .as_ref()
+            .map_or(0, |g| g.outer_scarf_straight_step_count);
+        let ow_sc_med_step = geom_rep
+            .as_ref()
+            .map_or(0.0, |g| g.outer_scarf_median_step_mm);
+        let mut sc13_parts: Vec<String> = Vec::new();
+        if raw.inner_wall_scarf_len_m > 0.50 + 1e-6 {
+            sc13_parts.push(format!(
+                "inner_wall_scarf_len={:.2} m > 0.50 m",
+                raw.inner_wall_scarf_len_m
+            ));
         }
-        plate_obj_count = gcode_oids.len();
+        if iw_sc_pct > 2.0 + 1e-6 {
+            sc13_parts.push(format!("inner_active={iw_sc_pct:.1}% > 2.0%"));
+        }
+        // Empirically calibrated against Bambu Studio 02.09.02.65: even compliant
+        // seam_slope_steps=15 / min_length=20.0 mm emits 0.78-1.27 mm steps on straight walls
+        // (e.g. butane-canister-mods P2 p50=0.786 mm, all_median=1.163 mm). Primary control of
+        // requested gap/steps remains Stage-1 SC-11 (<=12%) & SC-12 (L/steps >= 0.95 mm, dz >= 7.5 um).
+        if ow_sc_straight_cnt >= 100 && ow_sc_straight_step < 0.70 - 1e-6 {
+            sc13_parts.push(format!(
+                "outer_straight_median_step={ow_sc_straight_step:.3} mm < 0.70 mm (n={ow_sc_straight_cnt}, all_median={ow_sc_med_step:.3} mm)"
+            ));
+        }
+        if !sc13_parts.is_empty() {
+            failures.push(format!(
+                "SC-13: 盘 {plate_id}: 高粘附/CF 实切斜接缝越界 ({})",
+                sc13_parts.join(", ")
+            ));
+        }
     }
-    let n_objs_fan = plate_obj_count.max(1) as f64;
+
+    // 5015 blower tau_fan = 2.0s dual criterion
     let mut avg_layer_t_s: Option<f64> = None;
     if let Some(ref gr) = geom_rep
         && !gr.layer_times_s.is_empty()
@@ -1925,6 +2119,16 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         }
     }
 
+    if let Some(ref g) = geom_rep
+        && g.slope_prefix_solid_scrapes > 2
+    {
+        panoramic_advisories.push(format!(
+            "NOZ-03-SLOPE: 盘 {plate_id}: 检出 {} 次 3° Slope Lift 低空前缀 (< {:.2} mm) 掠过同层/前层壁或填充 (累计 {:.1} mm; 受 AST-03/08 强锁 Slope Lift 与 Bambu 3° 固定坡角限制, 已记录待实打跟踪)",
+            g.slope_prefix_solid_scrapes,
+            pol.z_hop_safe_mm,
+            g.slope_prefix_solid_scrape_length_mm
+        ));
+    }
     let passed = failures.is_empty();
     let (
         seam_point_count,
@@ -1936,6 +2140,8 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         unhopped_outer_wall_crossings,
         unhopped_solid_surface_scrapes,
         unhopped_solid_scrape_length_mm,
+        slope_prefix_solid_scrapes,
+        slope_prefix_solid_scrape_length_mm,
         qualifying_outer_wall_loops,
         scarf_active_outer_loop_pct,
         wipe_active_outer_loop_pct,
@@ -1944,6 +2150,8 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         scarf_required_active_pct,
         inner_wall_scarf_active_pct,
         outer_scarf_median_step_mm,
+        outer_scarf_straight_median_step_mm,
+        outer_scarf_straight_step_count,
         entire_loop_misuse_count,
         scarf_slope_large_loop_count,
         scarf_actual_length_p10_mm,
@@ -1961,6 +2169,8 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
             g.unhopped_outer_wall_crossings,
             g.unhopped_solid_surface_scrapes,
             g.unhopped_solid_scrape_length_mm,
+            g.slope_prefix_solid_scrapes,
+            g.slope_prefix_solid_scrape_length_mm,
             g.qualifying_outer_wall_loops,
             g.scarf_active_outer_loop_pct,
             g.wipe_active_outer_loop_pct,
@@ -1969,6 +2179,8 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
             g.scarf_required_active_pct,
             g.inner_wall_scarf_active_pct,
             g.outer_scarf_median_step_mm,
+            g.outer_scarf_straight_median_step_mm,
+            g.outer_scarf_straight_step_count,
             if inp.entire_loop_enabled {
                 g.entire_loop_misuse_count
             } else {
@@ -1982,8 +2194,8 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         )
     } else {
         (
-            0, 0, None, 0, 0, 0.0, 0, 0, 0.0, 0, 0.0, 0.0, 0, 0, 100.0, 0.0, 0.0, 0, 0, 0.0, 0.0,
-            0.0, 0.0,
+            0, 0, None, 0, 0, 0.0, 0, 0, 0.0, 0, 0.0, 0, 0.0, 0.0, 0, 0, 100.0, 0.0, 0.0, 0.0, 0,
+            0, 0, 0.0, 0.0, 0.0, 0.0,
         )
     };
 
@@ -2050,6 +2262,8 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         unhopped_outer_wall_crossings,
         unhopped_solid_surface_scrapes,
         unhopped_solid_scrape_length_mm,
+        slope_prefix_solid_scrapes,
+        slope_prefix_solid_scrape_length_mm,
         qualifying_outer_wall_loops,
         scarf_active_outer_loop_pct,
         wipe_active_outer_loop_pct,
@@ -2058,6 +2272,8 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         scarf_required_active_pct,
         inner_wall_scarf_active_pct,
         outer_scarf_median_step_mm,
+        outer_scarf_straight_median_step_mm,
+        outer_scarf_straight_step_count,
         entire_loop_misuse_count,
         scarf_slope_large_loop_count,
         scarf_actual_length_p10_mm,
@@ -2098,6 +2314,21 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         ila_as_printed_ratio: ila_as_printed_ratio.map(|v| round_n(v, 4)),
         hull_line_max_jump_ratio: round_n(hull_line_max_jump_ratio, 3),
         panoramic_advisories,
+        total_extrusion_len_m: raw.total_extrusion_len_m,
+        actual_wh_gt35_len_m: raw.actual_wh_gt35_len_m,
+        actual_wh_gt40_len_m: raw.actual_wh_gt40_len_m,
+        actual_lw_over_126dn_len_m: raw.actual_lw_over_126dn_len_m,
+        actual_max_wh: raw.actual_max_wh,
+        actual_max_lw_mm: raw.actual_max_lw_mm,
+        inner_wall_scarf_len_m: raw.inner_wall_scarf_len_m,
+        wipe_block_count: raw.wipe_block_count,
+        wipe_per_layer_p95: raw.wipe_per_layer_p95,
+        q_gt_82pct_mvs_len_m: raw.q_gt_82pct_mvs_len_m,
+        q_gt_95_len_m: raw.q_gt_95_len_m,
+        max_inner_wall_speed_mm_s: raw.max_inner_wall_speed_mm_s,
+        inner_wall_shear_p95_s_inv: raw.inner_wall_shear_p95_s_inv,
+        max_inner_wall_shear_s_inv: raw.max_inner_wall_shear_s_inv,
+        max_iw_speed_jump_mm_s: raw.max_iw_speed_jump_mm_s,
     }
 }
 

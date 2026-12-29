@@ -6,6 +6,7 @@ pub mod materials;
 pub mod mechanics_speed;
 pub mod print_readiness;
 pub mod thermal_bridge;
+pub mod vlh_adaptive;
 pub mod vlh_smoothing;
 
 pub const GAS_CONSTANT_R: f64 = 8.314_462_6;

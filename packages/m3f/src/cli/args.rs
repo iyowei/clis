@@ -80,6 +80,7 @@ pub struct ParsedCli {
     pub command: Command,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Command {
     Version,
@@ -391,6 +392,19 @@ pub struct SolveArgs {
     pub layer_height_explicit: bool,
     pub heights_mm: Option<Vec<f64>>,
     pub bands_spec: Option<String>,
+    pub input_path: Option<PathBuf>,
+    pub max_volumetric_speed_mm3s: Option<f64>,
+    pub base_iw_speed_mm_s: Option<f64>,
+    pub base_sol_speed_mm_s: Option<f64>,
+    pub base_sp_speed_mm_s: Option<f64>,
+    pub base_gap_speed_mm_s: Option<f64>,
+    pub base_iw_width_mm: Option<f64>,
+    pub base_scarf_steps: Option<i32>,
+    pub scarf_length_mm: Option<f64>,
+    pub vlh_quality: f64,
+    pub vlh_smooth_radius_mm: f64,
+    pub vlh_keep_min: bool,
+    pub vlh_emit_mode: String,
     pub line_width_mm: Option<f64>,
     pub nozzle_temp_c: Option<f64>,
     pub bed_temp_c: Option<f64>,
@@ -437,6 +451,19 @@ impl Default for SolveArgs {
             layer_height_explicit: false,
             heights_mm: None,
             bands_spec: None,
+            input_path: None,
+            max_volumetric_speed_mm3s: None,
+            base_iw_speed_mm_s: None,
+            base_sol_speed_mm_s: None,
+            base_sp_speed_mm_s: None,
+            base_gap_speed_mm_s: None,
+            base_iw_width_mm: None,
+            base_scarf_steps: None,
+            scarf_length_mm: None,
+            vlh_quality: 0.50,
+            vlh_smooth_radius_mm: 5.0,
+            vlh_keep_min: true,
+            vlh_emit_mode: "coupled-lcr".into(),
             line_width_mm: None,
             nozzle_temp_c: None,
             bed_temp_c: None,
@@ -1787,6 +1814,61 @@ fn parse_solve_sub(
             }
             "--bands" => {
                 s.bands_spec = Some(take_v(&mut i)?);
+            }
+            "--input" | "-i" => {
+                s.input_path = Some(PathBuf::from(take_v(&mut i)?));
+            }
+            "--mvs" => {
+                let v = take_v(&mut i)?;
+                s.max_volumetric_speed_mm3s = Some(parse_f64_opt(&v, "--mvs", lang, json)?);
+            }
+            "--base-iw-speed" => {
+                let v = take_v(&mut i)?;
+                s.base_iw_speed_mm_s = Some(parse_f64_opt(&v, "--base-iw-speed", lang, json)?);
+            }
+            "--base-sol-speed" => {
+                let v = take_v(&mut i)?;
+                s.base_sol_speed_mm_s = Some(parse_f64_opt(&v, "--base-sol-speed", lang, json)?);
+            }
+            "--base-sp-speed" => {
+                let v = take_v(&mut i)?;
+                s.base_sp_speed_mm_s = Some(parse_f64_opt(&v, "--base-sp-speed", lang, json)?);
+            }
+            "--base-gap-speed" => {
+                let v = take_v(&mut i)?;
+                s.base_gap_speed_mm_s = Some(parse_f64_opt(&v, "--base-gap-speed", lang, json)?);
+            }
+            "--base-iw-width" => {
+                let v = take_v(&mut i)?;
+                s.base_iw_width_mm = Some(parse_f64_opt(&v, "--base-iw-width", lang, json)?);
+            }
+            "--base-scarf-steps" => {
+                let v = take_v(&mut i)?;
+                let parsed = v.trim().parse::<i32>().map_err(|_| {
+                    CliError::invalid_arg(format!("invalid --base-scarf-steps: {v:?}"), json)
+                })?;
+                s.base_scarf_steps = Some(parsed);
+            }
+            "--scarf-length" => {
+                let v = take_v(&mut i)?;
+                s.scarf_length_mm = Some(parse_f64_opt(&v, "--scarf-length", lang, json)?);
+            }
+            "--quality" => {
+                let v = take_v(&mut i)?;
+                s.vlh_quality = parse_f64_opt(&v, "--quality", lang, json)?;
+            }
+            "--smooth-radius" => {
+                let v = take_v(&mut i)?;
+                s.vlh_smooth_radius_mm = parse_f64_opt(&v, "--smooth-radius", lang, json)?;
+            }
+            "--keep-min" => {
+                s.vlh_keep_min = true;
+            }
+            "--no-keep-min" => {
+                s.vlh_keep_min = false;
+            }
+            "--emit-mode" => {
+                s.vlh_emit_mode = take_v(&mut i)?;
             }
             "--line-width" => {
                 let v = take_v(&mut i)?;

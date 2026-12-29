@@ -330,6 +330,64 @@ impl SpatialSegIndex {
         }
         false
     }
+
+    /// Detect near-parallel nozzle drag scrapes along an already-printed bead
+    /// (distance <= `dist_tol_mm` with longitudinal overlap >= `min_overlap_mm`).
+    #[inline]
+    fn any_near_parallel_scrape(
+        &self,
+        ax: f64,
+        ay: f64,
+        bx: f64,
+        by: f64,
+        dist_tol_mm: f64,
+        min_overlap_mm: f64,
+    ) -> bool {
+        if self.segs.is_empty() {
+            return false;
+        }
+        let vx = bx - ax;
+        let vy = by - ay;
+        let len_t = vx.hypot(vy);
+        if len_t < min_overlap_mm {
+            return false;
+        }
+        let ux = vx / len_t;
+        let uy = vy / len_t;
+        let tol_sq = dist_tol_mm * dist_tol_mm;
+        let t_min_x = ax.min(bx) - dist_tol_mm;
+        let t_max_x = ax.max(bx) + dist_tol_mm;
+        let t_min_y = ay.min(by) - dist_tol_mm;
+        let t_max_y = ay.max(by) + dist_tol_mm;
+        for s in &self.segs {
+            if t_max_x < s.min_x || s.max_x < t_min_x || t_max_y < s.min_y || s.max_y < t_min_y {
+                continue;
+            }
+            let sx = s.bx - s.ax;
+            let sy = s.by - s.ay;
+            let len_s = sx.hypot(sy);
+            if len_s < min_overlap_mm {
+                continue;
+            }
+            let dot_abs = ((sx * ux + sy * uy) / len_s).abs();
+            if dot_abs < 0.965 {
+                continue;
+            }
+            let p0 = (s.ax - ax) * ux + (s.ay - ay) * uy;
+            let p1 = (s.bx - ax) * ux + (s.by - ay) * uy;
+            let lo = p0.min(p1).max(0.0);
+            let hi = p0.max(p1).min(len_t);
+            if hi - lo < min_overlap_mm {
+                continue;
+            }
+            let mx = ax + ux * (0.5 * (lo + hi));
+            let my = ay + uy * (0.5 * (lo + hi));
+            if point_to_seg_dist_sq(mx, my, s.ax, s.ay, s.bx, s.by) <= tol_sq {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -452,6 +510,10 @@ pub struct GcodeGeometryReport {
     pub unhopped_solid_surface_scrapes: usize,
     #[serde(default)]
     pub unhopped_solid_scrape_length_mm: f64,
+    #[serde(default)]
+    pub slope_prefix_solid_scrapes: usize,
+    #[serde(default)]
+    pub slope_prefix_solid_scrape_length_mm: f64,
     pub unhopped_long_travel_count: usize,
     pub failures: Vec<String>,
     pub passed: bool,
@@ -470,6 +532,10 @@ pub struct GcodeGeometryReport {
     pub inner_wall_scarf_active_pct: f64,
     pub outer_scarf_median_step_mm: f64,
     pub outer_scarf_p10_step_mm: f64,
+    #[serde(default)]
+    pub outer_scarf_straight_median_step_mm: f64,
+    #[serde(default)]
+    pub outer_scarf_straight_step_count: usize,
     pub entire_loop_misuse_count: usize,
     pub entire_loop_misuse_samples: Vec<EntireLoopMisuseSample>,
     pub concave_hole_count: usize,
@@ -550,12 +616,16 @@ pub fn analyze_gcode_geometry(
 
     let mut outer_seg_index = SpatialSegIndex::new(4.0);
     let mut solid_seg_index = SpatialSegIndex::new(4.0);
+    let mut prev_solid_seg_index = SpatialSegIndex::new(4.0);
     let mut total_travel_mm = 0.0_f64;
     let mut unhopped_crossings: usize = 0;
     let mut unhopped_solid_scrapes: usize = 0;
     let mut unhopped_solid_scrape_len: f64 = 0.0;
+    let mut slope_prefix_solid_scrapes: usize = 0;
+    let mut slope_prefix_solid_scrape_len: f64 = 0.0;
     let mut unhopped_long_travels: usize = 0;
-    let solid_ep_clear_sq = 1.0_f64; // 1.0 mm endpoint wipe clearance on same-layer solid beads
+    let mut in_wipe = false;
+    let solid_ep_clear_sq = 0.16_f64; // 0.40 mm endpoint clearance (tightened from 1.0 mm)
 
     let mut qualifying_ow_loops: usize = 0;
     let mut scarf_active_ow_loops: usize = 0;
@@ -565,6 +635,7 @@ pub fn analyze_gcode_geometry(
     let mut scarf_required_active_ow_loops: usize = 0;
     let mut pseudo_corner_tuck_loops: usize = 0;
     let mut outer_scarf_step_lens: Vec<f64> = Vec::new();
+    let mut outer_scarf_straight_step_lens: Vec<f64> = Vec::new();
     let mut entire_loop_candidates: Vec<(usize, f64, f64, f64, String)> = Vec::new();
     let mut layers_with_bridge_or_overhang: FxHashSet<(usize, String)> = FxHashSet::default();
     let mut scarf_slope_records: Vec<ScarfSlopeSample> = Vec::new();
@@ -580,6 +651,11 @@ pub fn analyze_gcode_geometry(
     let mut cur_ow_z_up_len = 0.0_f64;
     let mut cur_ow_z_up_dz = 0.0_f64;
     let mut cur_ow_z_up_steps: usize = 0;
+    let mut cur_ow_z_up_eff_steps: usize = 0;
+    let mut cur_ow_z_up_dz_acc = 0.0_f64;
+    let mut cur_ow_prev_ramp_dir: Option<(f64, f64)> = None;
+    let mut cur_ow_straight_acc_len = 0.0_f64;
+    let mut cur_ow_straight_acc_dz = 0.0_f64;
     let mut cur_ow_z_tail_len = 0.0_f64;
     let mut cur_ow_wipe = false;
     let mut cur_ow_active = false;
@@ -754,7 +830,13 @@ pub fn analyze_gcode_geometry(
                     let is_scarf_active = cur_ow_z_steps >= pol.scarf_min_z_ramp_steps;
                     if is_scarf_active {
                         scarf_active_ow_loops += 1;
-                        if cur_ow_z_ramp_len > 1e-4 {
+                        if cur_ow_z_up_eff_steps > 0 && cur_ow_z_up_len > 1e-4 {
+                            outer_scarf_step_lens
+                                .push(cur_ow_z_up_len / (cur_ow_z_up_eff_steps as f64));
+                        } else if cur_ow_z_up_steps > 0 && cur_ow_z_up_len > 1e-4 {
+                            outer_scarf_step_lens
+                                .push(cur_ow_z_up_len / (cur_ow_z_up_steps as f64));
+                        } else if cur_ow_z_ramp_len > 1e-4 {
                             outer_scarf_step_lens.push(cur_ow_z_ramp_len / (cur_ow_z_steps as f64));
                         }
                     }
@@ -834,6 +916,11 @@ pub fn analyze_gcode_geometry(
             cur_ow_z_up_len = 0.0;
             cur_ow_z_up_dz = 0.0;
             cur_ow_z_up_steps = 0;
+            cur_ow_z_up_eff_steps = 0;
+            cur_ow_z_up_dz_acc = 0.0;
+            cur_ow_prev_ramp_dir = None;
+            cur_ow_straight_acc_len = 0.0;
+            cur_ow_straight_acc_dz = 0.0;
             cur_ow_z_tail_len = 0.0;
             cur_ow_wipe = false;
             cur_ow_pts.clear();
@@ -1040,6 +1127,7 @@ pub fn analyze_gcode_geometry(
             }
             if run_travel {
                 outer_seg_index.clear();
+                std::mem::swap(&mut prev_solid_seg_index, &mut solid_seg_index);
                 solid_seg_index.clear();
             }
         };
@@ -1123,16 +1211,26 @@ pub fn analyze_gcode_geometry(
                 if in_body && layer_count >= 1 && cur_feat_low == "overhang wall" {
                     layers_with_bridge_or_overhang.insert((layer_count, cur_obj_id.clone()));
                 }
-            } else if in_body && line.contains("; WIPE_START") && cur_ow_active {
-                cur_ow_wipe = true;
+            } else if in_body && line.contains("; WIPE_START") {
+                in_wipe = true;
+                if cur_ow_active {
+                    cur_ow_wipe = true;
+                }
+            } else if in_body && line.contains("; WIPE_END") {
+                in_wipe = false;
             }
             continue;
         }
 
         if in_body && line.contains("; WIPE_START") {
+            in_wipe = true;
             if cur_ow_active {
                 cur_ow_wipe = true;
             }
+            continue;
+        }
+        if in_body && line.contains("; WIPE_END") {
+            in_wipe = false;
             continue;
         }
 
@@ -1242,6 +1340,11 @@ pub fn analyze_gcode_geometry(
                         cur_ow_z_up_len = 0.0;
                         cur_ow_z_up_dz = 0.0;
                         cur_ow_z_up_steps = 0;
+                        cur_ow_z_up_eff_steps = 0;
+                        cur_ow_z_up_dz_acc = 0.0;
+                        cur_ow_prev_ramp_dir = None;
+                        cur_ow_straight_acc_len = 0.0;
+                        cur_ow_straight_acc_dz = 0.0;
                         cur_ow_z_tail_len = 0.0;
                         cur_ow_wipe = false;
                         cur_ow_pts.clear();
@@ -1264,9 +1367,53 @@ pub fn analyze_gcode_geometry(
                             cur_ow_z_up_len += arc_xy;
                             cur_ow_z_up_dz += dz;
                             cur_ow_z_up_steps += 1;
+                            cur_ow_z_up_dz_acc += dz;
+                            // Coalesce sub-3.5um mesh-fillet vertex splits inside a single scarf step
+                            // without merging genuine 15-20 step ramps (Δz >= 5.1-11.3um).
+                            if cur_ow_z_up_dz_acc >= 0.0035 {
+                                cur_ow_z_up_eff_steps += 1;
+                                cur_ow_z_up_dz_acc = 0.0;
+                            }
+                            // Track mesh-invariant collinear/straight-wall scarf step length:
+                            // Bambu Studio inserts a Z-move at every STL polyline vertex on curved walls,
+                            // so only collinear G1 runs (turning angle <= 1.0 deg) reflect true seam_slope_steps.
+                            if g_byte == b'1' && ds_xy > 1e-4 {
+                                let ux = (nx - x) / ds_xy;
+                                let uy = (ny - y) / ds_xy;
+                                if let Some((px, py)) = cur_ow_prev_ramp_dir {
+                                    if px * ux + py * uy >= 0.99985 {
+                                        cur_ow_straight_acc_len += ds_xy;
+                                        cur_ow_straight_acc_dz += dz;
+                                        if cur_ow_straight_acc_dz >= 0.0035 {
+                                            outer_scarf_straight_step_lens
+                                                .push(cur_ow_straight_acc_len);
+                                            cur_ow_straight_acc_len = 0.0;
+                                            cur_ow_straight_acc_dz = 0.0;
+                                        }
+                                    } else {
+                                        cur_ow_straight_acc_len = 0.0;
+                                        cur_ow_straight_acc_dz = 0.0;
+                                    }
+                                } else {
+                                    cur_ow_straight_acc_len = 0.0;
+                                    cur_ow_straight_acc_dz = 0.0;
+                                }
+                                cur_ow_prev_ramp_dir = Some((ux, uy));
+                            } else {
+                                cur_ow_prev_ramp_dir = None;
+                                cur_ow_straight_acc_len = 0.0;
+                                cur_ow_straight_acc_dz = 0.0;
+                            }
                         } else if dz.abs() <= 1e-6 {
                             cur_ow_z_tail_len += arc_xy;
+                            cur_ow_prev_ramp_dir = None;
+                            cur_ow_straight_acc_len = 0.0;
+                            cur_ow_straight_acc_dz = 0.0;
                         }
+                    } else {
+                        cur_ow_prev_ramp_dir = None;
+                        cur_ow_straight_acc_len = 0.0;
+                        cur_ow_straight_acc_dz = 0.0;
                     }
                     if g_byte == b'0' || g_byte == b'1' {
                         cur_ow_pts.push((nx, ny));
@@ -1350,11 +1497,35 @@ pub fn analyze_gcode_geometry(
                 } else if cur_feat_low == "overhang wall" {
                     cur_layer_overhang_pts.push((0.5 * (x + nx), 0.5 * (y + ny)));
                     layers_with_bridge_or_overhang.insert((layer_count, cur_obj_id.clone()));
+                    if run_travel {
+                        solid_seg_index.push(x, y, nx, ny);
+                    }
+                } else if cur_feat_low == "sparse infill" || cur_feat_low == "gap infill" {
+                    if run_travel {
+                        if g_byte == b'0' || g_byte == b'1' {
+                            solid_seg_index.push(x, y, nx, ny);
+                        } else {
+                            discretize_move_2d(
+                                g_byte,
+                                [x, y],
+                                [nx, ny],
+                                [iv, jv],
+                                1.5,
+                                &mut arc_pts,
+                            );
+                            for w in arc_pts.windows(2) {
+                                solid_seg_index.push(w[0].0, w[0].1, w[1].0, w[1].1);
+                            }
+                        }
+                    }
                 } else if cur_feat_low == "bridge" {
                     let is_internal_sparse_bridge =
                         cur_feat_h > 0.0 && cur_layer_h > 0.0 && cur_feat_h > cur_layer_h + 0.05;
                     if !is_internal_sparse_bridge {
                         layers_with_bridge_or_overhang.insert((layer_count, cur_obj_id.clone()));
+                    }
+                    if run_travel {
+                        solid_seg_index.push(x, y, nx, ny);
                     }
                 }
 
@@ -1501,31 +1672,83 @@ pub fn analyze_gcode_geometry(
                 }
                 expect_outer_seam = true;
                 total_travel_mm += ds_xy;
-                if run_travel && ds_xy >= pol.min_travel_length_mm {
+                let is_retract_wipe = in_wipe || (has_e && de < 0.0);
+                let is_layer_chg_lift = cur_layer_z > 0.0
+                    && zc < cur_layer_z - 0.01
+                    && (nz - cur_layer_z) >= pol.z_hop_safe_mm - 1e-6;
+                if run_travel
+                    && !is_retract_wipe
+                    && !is_layer_chg_lift
+                    && ds_xy >= pol.min_travel_length_mm
+                {
+                    let z_hop_start = if cur_layer_z > 0.0 {
+                        zc - cur_layer_z
+                    } else {
+                        0.0
+                    };
                     let z_hop_amt = if cur_layer_z > 0.0 {
                         zc.min(nz) - cur_layer_z
                     } else {
                         0.0
                     };
-                    // Bambu Studio `Slope Lift` emits a single diagonal Z-hop climb
-                    // (`G1 X.. Y.. Z(layer_z + z_hop) F60000`, default 3° slope -> tan(3°)≈0.0524)
-                    // immediately after retract+wipe. Recognize active ascending Slope Lift ramps
-                    // (slope >= 2.0° -> tan(2°)≈0.0349, reaching >= z_hop_safe_mm above cur_layer_z)
-                    // as hopped while still strictly catching flat travels, under-hopped lifts,
-                    // ultra-shallow bed drags, and sloped descents.
                     let dz_up = nz - zc;
-                    let is_slope_lift_ramp = cur_layer_z > 0.0
-                        && (nz - cur_layer_z) >= pol.z_hop_safe_mm - 1e-6
-                        && dz_up >= pol.z_hop_safe_mm - 1e-6
-                        && (dz_up / ds_xy) >= 0.0349;
-                    if z_hop_amt < pol.z_hop_safe_mm - 1e-6 && !is_slope_lift_ramp {
-                        unhopped_long_travels += 1;
-                        if outer_seg_index.any_strictly_crosses(x, y, nx, ny, ep_clear_sq) {
-                            unhopped_crossings += 1;
-                        }
-                        if solid_seg_index.any_strictly_crosses(x, y, nx, ny, solid_ep_clear_sq) {
-                            unhopped_solid_scrapes += 1;
-                            unhopped_solid_scrape_len += ds_xy;
+                    let slope = dz_up / ds_xy;
+                    // NOZ-03: 3° Slope Lift ONLY exempts the tail AFTER climbing >= z_hop_safe_mm.
+                    // The low-altitude prefix [0..d_safe] (e.g. 2.86 mm at 3°) is STILL checked against
+                    // current-layer AND prev-layer (N-1) walls/infill/overhangs/bridges and tracked in
+                    // slope_prefix_solid_scrapes (NOZ-03-SLOPE advisory because AST-03/08 mandate Slope Lift
+                    // and Bambu Studio 02.09.02.65 hardcodes 3°); flat unhopped scrapes remain HARD NOZ-03 fail.
+                    let is_ascending_ramp = cur_layer_z > 0.0
+                        && dz_up > 1e-6
+                        && slope >= 0.035
+                        && (nz - cur_layer_z) >= pol.z_hop_safe_mm - 1e-6;
+                    if z_hop_amt < pol.z_hop_safe_mm - 1e-6 {
+                        let (cx_end, cy_end, check_len) = if is_ascending_ramp {
+                            let need_z = (pol.z_hop_safe_mm - z_hop_start.max(0.0)).max(0.0);
+                            let d_safe = (need_z / slope).clamp(0.0, ds_xy);
+                            let t = d_safe / ds_xy;
+                            (x + (nx - x) * t, y + (ny - y) * t, d_safe)
+                        } else {
+                            (nx, ny, ds_xy)
+                        };
+                        if check_len >= pol.min_travel_length_mm {
+                            if !is_ascending_ramp {
+                                unhopped_long_travels += 1;
+                                if outer_seg_index.any_strictly_crosses(
+                                    x,
+                                    y,
+                                    cx_end,
+                                    cy_end,
+                                    ep_clear_sq,
+                                ) {
+                                    unhopped_crossings += 1;
+                                }
+                            }
+                            let hit_cur = solid_seg_index.any_strictly_crosses(
+                                x,
+                                y,
+                                cx_end,
+                                cy_end,
+                                solid_ep_clear_sq,
+                            ) || solid_seg_index
+                                .any_near_parallel_scrape(x, y, cx_end, cy_end, 0.25, 1.5);
+                            let hit_prev = prev_solid_seg_index.any_strictly_crosses(
+                                x,
+                                y,
+                                cx_end,
+                                cy_end,
+                                solid_ep_clear_sq,
+                            ) || prev_solid_seg_index
+                                .any_near_parallel_scrape(x, y, cx_end, cy_end, 0.25, 1.5);
+                            if hit_cur || hit_prev {
+                                if is_ascending_ramp {
+                                    slope_prefix_solid_scrapes += 1;
+                                    slope_prefix_solid_scrape_len += check_len;
+                                } else {
+                                    unhopped_solid_scrapes += 1;
+                                    unhopped_solid_scrape_len += check_len;
+                                }
+                            }
                         }
                     }
                 }
@@ -1630,6 +1853,16 @@ pub fn analyze_gcode_geometry(
         )
     };
 
+    outer_scarf_straight_step_lens.sort_by(|a, b| a.total_cmp(b));
+    let outer_scarf_straight_step_count = outer_scarf_straight_step_lens.len();
+    let outer_scarf_straight_median_step_mm = if outer_scarf_straight_step_lens.is_empty() {
+        0.0
+    } else {
+        round_ndigits(
+            outer_scarf_straight_step_lens[outer_scarf_straight_step_lens.len() / 2],
+            1000.0,
+        )
+    };
     let concave_hole_count = concave_hole_records.len();
     concave_hole_records.sort_by(|a, b| {
         b.8.total_cmp(&a.8)
@@ -1959,6 +2192,8 @@ pub fn analyze_gcode_geometry(
         unhopped_outer_wall_crossings: unhopped_crossings,
         unhopped_solid_surface_scrapes: unhopped_solid_scrapes,
         unhopped_solid_scrape_length_mm: round_ndigits(unhopped_solid_scrape_len, 100.0),
+        slope_prefix_solid_scrapes,
+        slope_prefix_solid_scrape_length_mm: round_ndigits(slope_prefix_solid_scrape_len, 100.0),
         unhopped_long_travel_count: unhopped_long_travels,
         failures,
         passed,
@@ -1977,6 +2212,8 @@ pub fn analyze_gcode_geometry(
         inner_wall_scarf_active_pct: round_ndigits(inner_wall_scarf_active_pct, 100.0),
         outer_scarf_median_step_mm,
         outer_scarf_p10_step_mm,
+        outer_scarf_straight_median_step_mm,
+        outer_scarf_straight_step_count,
         entire_loop_misuse_count,
         entire_loop_misuse_samples,
         concave_hole_count,
