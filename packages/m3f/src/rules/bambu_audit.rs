@@ -2344,27 +2344,47 @@ pub(crate) fn audit_bambu_3mf_static_bytes_with_seal(
                     idx + 1
                 )),
                 Some(v) => {
-                    if pol.enforce_cf_scarf_precision && is_cf_slot(idx) && v > 12.0 + 1e-6 {
-                        let f_arr = as_list_exact(ps.get("filament_flow_ratio"));
-                        let stride = if f_arr.len() >= n_fil && n_fil > 0 && f_arr.len().is_multiple_of(n_fil) {
-                            f_arr.len() / n_fil
-                        } else {
-                            1
-                        };
-                        let slot_fcal = f_arr
-                            .get(idx * stride..((idx + 1) * stride).min(f_arr.len()))
-                            .and_then(|sl| {
-                                sl.iter()
-                                    .filter_map(|s| parse_float_str(s))
-                                    .filter(|&x| x > 0.0)
-                                    .reduce(f64::min)
-                            })
-                            .unwrap_or(0.95);
-                        if slot_fcal <= 0.985 + 1e-6 {
-                            seam_and_bed_violations.push(format!(
-                                "SC-11: 碳纤耗材槽 {} 低流量 (flow={slot_fcal:.4}) 下斜接缝间隙 filament_scarf_gap={raw_gap:?} > 12% (低离模膨胀+瘦流量下过宽间隙将在斜接端头挖出水平微缝, 建议 8%~10%)",
-                                idx + 1
-                            ));
+                    if pol.enforce_cf_scarf_precision && v > 12.0 + 1e-6 {
+                        let is_high_sticky_non_tpu = filament_slots.get(idx).is_some_and(|sl| {
+                            let ft = sl.filament_type.to_ascii_uppercase();
+                            !ft.contains("TPU")
+                                && classify_material_metal_stickiness(
+                                    &resolve_slot_bridge_material_key(
+                                        &sl.filament_type,
+                                        &sl.filament_name,
+                                    ),
+                                ) == MetalStickiness::High
+                        });
+                        if is_cf_slot(idx) || is_high_sticky_non_tpu {
+                            let f_arr = as_list_exact(ps.get("filament_flow_ratio"));
+                            let stride = if f_arr.len() >= n_fil
+                                && n_fil > 0
+                                && f_arr.len().is_multiple_of(n_fil)
+                            {
+                                f_arr.len() / n_fil
+                            } else {
+                                1
+                            };
+                            let slot_fcal = f_arr
+                                .get(idx * stride..((idx + 1) * stride).min(f_arr.len()))
+                                .and_then(|sl| {
+                                    sl.iter()
+                                        .filter_map(|s| parse_float_str(s))
+                                        .filter(|&x| x > 0.0)
+                                        .reduce(f64::min)
+                                })
+                                .unwrap_or(0.95);
+                            if slot_fcal <= 0.985 + 1e-6 {
+                                let mat_lbl = if is_cf_slot(idx) {
+                                    "碳纤耗材槽"
+                                } else {
+                                    "高粘纯料槽"
+                                };
+                                seam_and_bed_violations.push(format!(
+                                    "SC-11: {mat_lbl} {} 低流量 (flow={slot_fcal:.4}) 下斜接缝间隙 filament_scarf_gap={raw_gap:?} > 12% (低离模膨胀+瘦流量下过宽间隙将在斜接端头挖出水平微缝, 建议 8%~10%)",
+                                    idx + 1
+                                ));
+                            }
                         }
                     }
                     if let Some(pg) = proc_gap_pct
@@ -2968,6 +2988,12 @@ pub(crate) fn audit_bambu_3mf_static_bytes_with_seal(
                         .map(|v| [v as usize].into_iter().collect())
                         .unwrap_or_else(|| lcr_obj_exts.clone());
                     let rng_is_cf = rng_exts.iter().any(|&ex| is_cf_slot(ex - 1));
+                    let rng_is_elastomer = rng_exts.iter().any(|&ex| {
+                        filament_slots.get(ex - 1).is_some_and(|sl| {
+                            let u = sl.filament_type.to_ascii_uppercase();
+                            u.contains("TPU") || u.contains("TPE")
+                        })
+                    });
                     let rng_is_high_stick = rng_exts.iter().any(|&ex| {
                         filament_slots.get(ex - 1).is_some_and(|sl| {
                             classify_material_metal_stickiness(&resolve_slot_bridge_material_key(
@@ -2988,7 +3014,7 @@ pub(crate) fn audit_bambu_3mf_static_bytes_with_seal(
                         && let Some(h) = rng_lh
                         && h > 0.0
                     {
-                        let h0_need = if rng_is_cf {
+                        let h0_need = if rng_is_cf || !rng_is_elastomer {
                             VLH_SCARF_MIN_CLEARANCE_CF_UM
                         } else {
                             VLH_SCARF_MIN_CLEARANCE_NEAT_UM
@@ -3726,10 +3752,128 @@ pub(crate) fn audit_bambu_3mf_static_bytes_with_seal(
                 && let Some(mx) = f_max
                 && mx > lim + 1e-6
             {
-                failures.push(format!(
-                    "耗材槽 {} ({}): filament_flow_ratio={f_seg:?} 高于高粘纯料防过挤上限 {lim:.2}",
-                    slot.slot_index, slot.filament_type
-                ));
+                let mut verified_ok = false;
+                let mut reject_reason: Option<String> = None;
+                if let Some(vlim) = pol.max_verified_sticky_filament_flow_ratio {
+                    if mx <= vlim + 1e-6 {
+                        let start_dir = if archive_path.is_file() {
+                            archive_path.parent().unwrap_or(archive_path)
+                        } else {
+                            archive_path
+                        };
+                        // 沿归档自身祖先收集全部 docs/print_readiness.json (严禁回退 cwd),
+                        // 由近及远收集后反序合并 (项目根级共享真源优先覆盖包级声明-only 文件).
+                        let readiness_paths: Vec<std::path::PathBuf> = start_dir
+                            .ancestors()
+                            .map(|a| a.join("docs").join("print_readiness.json"))
+                            .filter(|p| p.is_file())
+                            .collect();
+                        if !readiness_paths.is_empty() {
+                            let mut merged_cals: std::collections::BTreeMap<
+                                String,
+                                crate::physics::print_readiness::FlowPaCalibrationRecord,
+                            > = std::collections::BTreeMap::new();
+                            let mut load_err: Option<String> = None;
+                            for rp in readiness_paths.iter().rev() {
+                                match crate::physics::print_readiness::load_print_readiness_manifest(
+                                    rp,
+                                ) {
+                                    Ok(m) => {
+                                        // 仅在加载到非空校准或覆盖同键时写入; 项目级(先遍历)为权威, 包级不覆盖项目级已有键.
+                                        for (k, r) in m.flow_pa_calibrations {
+                                            merged_cals.entry(k).or_insert(r);
+                                        }
+                                    }
+                                    Err(e) => {
+                                        load_err = Some(e);
+                                    }
+                                }
+                            }
+                            if merged_cals.is_empty()
+                                && let Some(e) = load_err
+                            {
+                                reject_reason = Some(format!("读取准备度账本失败: {e}"));
+                            } else {
+                                let mat_u = slot.filament_type.trim().to_ascii_uppercase();
+                                let rec_opt = merged_cals
+                                    .iter()
+                                    .find(|(k, r)| {
+                                        k.trim().eq_ignore_ascii_case(&mat_u)
+                                            || r.material_type.trim().eq_ignore_ascii_case(&mat_u)
+                                    })
+                                    .map(|(_, r)| r);
+                                let today = chrono::Local::now().date_naive();
+                                let t_seg: &[String] = if !raw_noz_t.is_empty()
+                                    && idx * noz_slots_per_fil < raw_noz_t.len()
+                                {
+                                    &raw_noz_t[idx * noz_slots_per_fil
+                                        ..((idx + 1) * noz_slots_per_fil).min(raw_noz_t.len())]
+                                } else {
+                                    &[]
+                                };
+                                let t_vals: Vec<f64> =
+                                    t_seg.iter().filter_map(|x| parse_float_str(x)).collect();
+                                match rec_opt {
+                                    None => {
+                                        reject_reason =
+                                            Some(format!("账本缺少 {mat_u} 实测标定记录"));
+                                    }
+                                    Some(rec) => {
+                                        let date_ok = rec
+                                            .calibrated_at
+                                            .as_deref()
+                                            .and_then(
+                                                crate::physics::print_readiness::parse_iso_date,
+                                            )
+                                            .is_some_and(|d| {
+                                                (today - d).num_days()
+                                                    <= i64::from(rec.interval_days)
+                                            });
+                                        let note_clean = !crate::physics::print_readiness::has_contradictory_unverified_note(&rec.note);
+                                        let flow_match = f_nums
+                                            .iter()
+                                            .all(|&fv| (fv - rec.flow_ratio).abs() <= 0.005 + 1e-9);
+                                        let temp_ok = match rec.calibrated_nozzle_temp_c {
+                                            Some(cal_t) => {
+                                                !t_vals.is_empty()
+                                                    && t_vals
+                                                        .iter()
+                                                        .all(|&tv| (tv - cal_t).abs() <= 5.0 + 1e-6)
+                                            }
+                                            None => false,
+                                        };
+                                        if rec.flow_verified_physical
+                                            && date_ok
+                                            && note_clean
+                                            && flow_match
+                                            && temp_ok
+                                        {
+                                            verified_ok = true;
+                                        } else {
+                                            reject_reason = Some(format!(
+                                                "verified={}, date_ok={date_ok}, note_clean={note_clean}, flow_match={flow_match}(ledger={:.4}), temp_ok={temp_ok}(cal={:?},slot={t_vals:?})",
+                                                rec.flow_verified_physical,
+                                                rec.flow_ratio,
+                                                rec.calibrated_nozzle_temp_c
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            reject_reason = Some("未找到关联 docs/print_readiness.json".into());
+                        }
+                    } else {
+                        reject_reason = Some(format!("仍高于实测标定硬天花板 {vlim:.3}"));
+                    }
+                }
+                if !verified_ok {
+                    let suffix = reject_reason.map(|r| format!(" ({r})")).unwrap_or_default();
+                    failures.push(format!(
+                        "耗材槽 {} ({}): filament_flow_ratio={f_seg:?} 高于高粘纯料防过挤上限 {lim:.3}{suffix}",
+                        slot.slot_index, slot.filament_type
+                    ));
+                }
             }
             if let (Some(lim), Some(fm)) = (pol.min_top_surface_effective_flow, f_min)
                 && is_cf
@@ -4979,13 +5123,13 @@ pub(crate) fn audit_bambu_3mf_static_bytes_with_seal(
                         }
                     }
 
-                    // BRG-DWELL-01
+                    // BRG-DWELL-01: Do NOT skip ranges merely because `bridge_speed` is co-present;
+                    // a range thicker than 1.5*H that throttles `internal_solid_infill_speed` below
+                    // the thermal-penetration recovery floor slow-cooks the sealing layers.
                     if stick_k == MetalStickiness::High
-                        && !ropts.contains_key("bridge_flow")
-                        && !ropts.contains_key("bridge_speed")
                         && ropts.contains_key("internal_solid_infill_speed")
                         && let (Some(mz), Some(xz)) = (r_min_z, r_max_z)
-                        && (xz - mz) >= 0.12
+                        && (xz - mz) > 1.5 * rlh + 1e-6
                     {
                         let (rec_w, _) = resolve_eff_width("internal_solid_infill_line_width");
                         let (rec_v, _) = resolve_eff_speed("internal_solid_infill_speed");
@@ -5076,6 +5220,64 @@ pub(crate) fn audit_bambu_3mf_static_bytes_with_seal(
                     failures.push(format!(
                         "layer_config_ranges object[{bidx_k}] Z={prev_z_end} mm (顶高 {zmax:.2} mm): 尾段退出层高直接跳变 {prev_h}->{base_h_obj} mm (比值 {step_tail:.2}x > {VLH_MAX_ADJACENT_STEP_RATIO}x, 请补齐过渡区间直至顶高) (VLH-STEP-01 拦截)"
                     ));
+                }
+            }
+
+            // VLH-CHURN-01 (Stage-1): non-monotonic high-frequency layer-height oscillation within 5.0 mm Z window
+            {
+                let non_brg_seq: Vec<(f64, f64)> = rlist
+                    .iter()
+                    .filter(|r| {
+                        !(r.contains_key("bridge_speed")
+                            || r.contains_key("bridge_flow")
+                            || r.contains_key("thick_bridges"))
+                    })
+                    .filter_map(|r| {
+                        let z0 = r.get("__min_z__").and_then(|s| parse_float_str(s))?;
+                        let h = r
+                            .get("layer_height")
+                            .and_then(|s| parse_float_str(s))
+                            .unwrap_or(base_h_obj);
+                        Some((z0, h))
+                    })
+                    .collect();
+                let mut churn_pts = non_brg_seq;
+                churn_pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                if churn_pts.len() >= 7 {
+                    let mut churn_reported = false;
+                    for i in 0..churn_pts.len() {
+                        if churn_reported {
+                            break;
+                        }
+                        let z_start = churn_pts[i].0;
+                        let mut switches = 0usize;
+                        let mut rev = 0usize;
+                        let mut last_dir: i32 = 0;
+                        let mut prev_h_w = churn_pts[i].1;
+                        let mut z_end = z_start;
+                        for &(zj, hj) in churn_pts.iter().skip(i + 1) {
+                            if zj - z_start > 5.0 + 1e-6 {
+                                break;
+                            }
+                            let dh = hj - prev_h_w;
+                            if dh.abs() >= 0.008 {
+                                switches += 1;
+                                let dir = if dh > 0.0 { 1 } else { -1 };
+                                if last_dir != 0 && dir != last_dir {
+                                    rev += 1;
+                                }
+                                last_dir = dir;
+                                prev_h_w = hj;
+                                z_end = zj;
+                            }
+                        }
+                        if switches >= 6 && rev >= 2 {
+                            failures.push(format!(
+                                "VLH-CHURN-01: layer_config_ranges object[{bidx_k}] Z=[{z_start:.2}..{z_end:.2}] mm (<=5 mm 窗内) 检出 {switches} 次层高往返震荡 (方向翻转 {rev} 次, 易引发连续压力失稳与表面振纹)"
+                            ));
+                            churn_reported = true;
+                        }
+                    }
                 }
             }
 
@@ -7315,6 +7517,152 @@ pub(crate) fn audit_bambu_3mf_static_bytes_with_seal(
                     "AST-08: 耗材槽 {} ({}) Z-hop 类型 {eff_ztype:?} 含高粘附/碳纤料禁用的 'Spiral Lift'/'Auto Lift' (外墙螺旋抬刀甩出外壁至空中拉出硬胡须与积料坨, 请改为 'Slope Lift')",
                     sl.slot_index, sl.filament_type
                 ));
+            }
+            // AST-09: High-stickiness explicit deretraction_speed (<= retraction_speed, forbid 'nil')
+            // and neat high-stickiness wipe/retract_before_wipe/retraction_length floor (PF-20261229-114521CF).
+            let slot_stick = classify_material_metal_stickiness(&mkey);
+            let slot_is_cf_ast = {
+                let tag_u =
+                    format!("{} {}", sl.filament_type, sl.filament_name).to_ascii_uppercase();
+                tag_u.contains("-CF") || tag_u.contains("-GF") || tag_u.contains("CARBON")
+            };
+            if slot_stick == MetalStickiness::High && !is_tpu_slot {
+                let raw_dspd_all = as_list_exact(ps.get("filament_deretraction_speed"));
+                let d_stride = if raw_dspd_all.len() >= n_fil
+                    && n_fil > 0
+                    && raw_dspd_all.len().is_multiple_of(n_fil)
+                {
+                    raw_dspd_all.len() / n_fil
+                } else {
+                    1
+                };
+                let raw_d_seg: &[String] = if !raw_dspd_all.is_empty()
+                    && idx0 * d_stride < raw_dspd_all.len()
+                {
+                    &raw_dspd_all[idx0 * d_stride..((idx0 + 1) * d_stride).min(raw_dspd_all.len())]
+                } else {
+                    &[]
+                };
+                let eff_rspd_min = rspd_nums.iter().filter_map(|&v| v).reduce(f64::min);
+                if raw_d_seg.is_empty()
+                    || raw_d_seg.iter().any(|s| {
+                        let t = s.trim();
+                        t.is_empty()
+                            || t.eq_ignore_ascii_case("nil")
+                            || parse_float_str(t).is_none()
+                    })
+                {
+                    failures.push(format!(
+                        "AST-09: 耗材槽 {} ({}) 高粘附料 filament_deretraction_speed={raw_d_seg:?} 留空或为 'nil' (将静默回退机台 50 mm/s > 回抽速 40 mm/s 泵入气泡瘤, 请显式设定 <= 回抽速)",
+                        sl.slot_index, sl.filament_type
+                    ));
+                } else if let Some(r_min) = eff_rspd_min {
+                    for s in raw_d_seg {
+                        if let Some(dv) = parse_float_str(s)
+                            && dv > 1e-6
+                            && dv > r_min + 1e-6
+                        {
+                            failures.push(format!(
+                                "AST-09: 耗材槽 {} ({}) 高粘附料补抽速度 filament_deretraction_speed={dv} mm/s > 回抽速度 {r_min} mm/s (复挤过快泵出瘤粒, 请设为 <= {r_min} mm/s)",
+                                sl.slot_index, sl.filament_type
+                            ));
+                            break;
+                        }
+                    }
+                }
+                if !slot_is_cf_ast {
+                    let eff_wipe = resolve_slot_array_effective("filament_wipe", "wipe", idx0);
+                    if eff_wipe.is_empty() || eff_wipe.iter().any(|v| !is_true_flag_str(v)) {
+                        failures.push(format!(
+                            "AST-09: 耗材槽 {} ({}) 高粘非碳纤纯料未开启 filament_wipe='1' ({eff_wipe:?})",
+                            sl.slot_index, sl.filament_type
+                        ));
+                    }
+                    let eff_wd = resolve_slot_array_effective(
+                        "filament_wipe_distance",
+                        "wipe_distance",
+                        idx0,
+                    );
+                    if eff_wd.is_empty()
+                        || eff_wd
+                            .iter()
+                            .any(|v| parse_float_str(v).is_none_or(|x| x < 1.2 - 1e-6))
+                    {
+                        failures.push(format!(
+                            "AST-09: 耗材槽 {} ({}) 高粘非碳纤纯料 filament_wipe_distance={eff_wd:?} < 1.2 mm",
+                            sl.slot_index, sl.filament_type
+                        ));
+                    }
+                    let eff_rbw = resolve_slot_array_effective(
+                        "filament_retract_before_wipe",
+                        "retract_before_wipe",
+                        idx0,
+                    );
+                    if eff_rbw.is_empty()
+                        || eff_rbw.iter().any(|v| {
+                            parse_strict_pct_opt(Some(v))
+                                .is_none_or(|x| x < 75.0 - 1e-6 || x > 85.0 + 1e-6)
+                        })
+                    {
+                        failures.push(format!(
+                            "AST-09: 耗材槽 {} ({}) 高粘非碳纤纯料 filament_retract_before_wipe={eff_rbw:?} 越出 [75%, 85%] 安全窗 (需兼顾残压释放与 SC-08 <=85%)",
+                            sl.slot_index, sl.filament_type
+                        ));
+                    }
+                    if rlen_nums.is_empty()
+                        || rlen_nums.iter().any(|v| v.is_none_or(|x| x < 1.0 - 1e-6))
+                    {
+                        failures.push(format!(
+                            "AST-09: 耗材槽 {} ({}) 高粘非碳纤纯料 filament_retraction_length={eff_rlen:?} < 1.0 mm",
+                            sl.slot_index, sl.filament_type
+                        ));
+                    }
+                }
+            }
+            // PA-02: Enforce explicit matching `M900 K<val>` in `filament_start_gcode` whenever `enable_pressure_advance=1`.
+            {
+                let epa_arr = as_list_exact(ps.get("enable_pressure_advance"));
+                let pa_arr = as_list_exact(ps.get("pressure_advance"));
+                let fsg_arr = as_list_exact(ps.get("filament_start_gcode"));
+                let epa_on = epa_arr.get(idx0).is_some_and(|s| is_true_flag_str(s));
+                let pa_val_opt = pa_arr.get(idx0).and_then(|s| parse_float_str(s));
+                if epa_on
+                    && let Some(pa_k) = pa_val_opt
+                    && pa_k >= 0.0
+                {
+                    let fsg_str = fsg_arr.get(idx0).map(String::as_str).unwrap_or("");
+                    let m900_ok = fsg_str.lines().any(|ln| {
+                        let code = ln.split(';').next().unwrap_or("").trim();
+                        if !code.starts_with("M900") && !code.contains(" M900 ") {
+                            return false;
+                        }
+                        code.split_ascii_whitespace().any(|tok| {
+                            tok.strip_prefix('K')
+                                .and_then(parse_float_str)
+                                .is_some_and(|kv| (kv - pa_k).abs() <= 0.001 + 1e-9)
+                        })
+                    });
+                    if !m900_ok {
+                        failures.push(format!(
+                            "PA-02: 耗材槽 {} ({}) 已开启 enable_pressure_advance=1 (pressure_advance={pa_k}), 但 filament_start_gcode 缺少匹配的 M900 K{pa_k:.4} (偏差容限 <=0.001)",
+                            sl.slot_index, sl.filament_type
+                        ));
+                    }
+                    if let Some(fsnap) = fil_snaps.get(&sl.slot_index)
+                        && let Some(snap_fsg_val) = fsnap.get("filament_start_gcode")
+                    {
+                        let snap_fsg = as_list_exact(Some(snap_fsg_val))
+                            .first()
+                            .cloned()
+                            .unwrap_or_default();
+                        if snap_fsg.trim() != fsg_str.trim() {
+                            failures.push(format!(
+                                "PA-02: 耗材槽 {} ({}) 双载体 filament_start_gcode 不一致 (project_settings vs filament_settings_{}.config)",
+                                sl.slot_index, sl.filament_type, sl.slot_index
+                            ));
+                        }
+                    }
+                }
             }
             check_filament_dual_carrier(
                 "AST",

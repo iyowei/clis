@@ -155,6 +155,8 @@ pub struct BambuAuditPolicy {
     pub min_cf_filament_flow_ratio: Option<f64>,
     pub max_cf_filament_flow_ratio: Option<f64>,
     pub max_sticky_filament_flow_ratio: Option<f64>,
+    #[serde(default)]
+    pub max_verified_sticky_filament_flow_ratio: Option<f64>,
     pub min_top_surface_effective_flow: Option<f64>,
     pub max_top_surface_effective_flow: Option<f64>,
     pub max_sticky_top_surface_effective_flow: Option<f64>,
@@ -255,6 +257,10 @@ pub struct BambuAuditPolicy {
     pub enforce_seamless_bottom_fusion: bool,
     pub enforce_cf_scarf_precision: bool,
     pub enforce_heatset_insert_audit: bool,
+    #[serde(default)]
+    pub noz05_wipe_waived_plates: Vec<usize>,
+    #[serde(default)]
+    pub noz05_wipe_waiver_decision_id: Option<String>,
 }
 
 impl Default for BambuAuditPolicy {
@@ -306,6 +312,7 @@ impl Default for BambuAuditPolicy {
             min_cf_filament_flow_ratio: None,
             max_cf_filament_flow_ratio: None,
             max_sticky_filament_flow_ratio: None,
+            max_verified_sticky_filament_flow_ratio: None,
             min_top_surface_effective_flow: None,
             max_top_surface_effective_flow: None,
             max_sticky_top_surface_effective_flow: None,
@@ -406,6 +413,8 @@ impl Default for BambuAuditPolicy {
             enforce_seamless_bottom_fusion: false,
             enforce_cf_scarf_precision: false,
             enforce_heatset_insert_audit: false,
+            noz05_wipe_waived_plates: Vec::new(),
+            noz05_wipe_waiver_decision_id: None,
         }
     }
 }
@@ -490,7 +499,8 @@ pub fn make_bambu_audit_policy(profile: AuditProfile) -> BambuAuditPolicy {
             max_thin_layer_overwide_e_pct: Some(15.0),
             min_cf_filament_flow_ratio: Some(0.93),
             max_cf_filament_flow_ratio: Some(1.00),
-            max_sticky_filament_flow_ratio: Some(1.02),
+            max_sticky_filament_flow_ratio: Some(0.985),
+            max_verified_sticky_filament_flow_ratio: Some(1.005),
             min_top_surface_effective_flow: Some(0.94),
             max_top_surface_effective_flow: Some(1.01),
             max_sticky_top_surface_effective_flow: Some(1.02),
@@ -762,10 +772,13 @@ pub fn make_package_audit_policy(
         .next()
         .unwrap_or(package);
     let (prof, mut pol) = match key {
-        "alligator-clip-base" => (
-            AuditProfile::Production,
-            make_bambu_audit_policy(AuditProfile::Production),
-        ),
+        "alligator-clip-base" => {
+            let mut p = make_bambu_audit_policy(AuditProfile::Production);
+            // DECISION[D-035]: 盘 2-5 为 396/484 独立盲孔整板 (单层 396-484 闭环 × ~90 层), 经主理人拍板仅豁免擦嘴计数并保留 IW_Q95 / Q>0.82*MVS 硬门禁与 S7 监控
+            p.noz05_wipe_waived_plates = vec![2, 3, 4, 5];
+            p.noz05_wipe_waiver_decision_id = Some("D-035".to_string());
+            (AuditProfile::Production, p)
+        }
         "bicycle-fork-bracket" => {
             let mut p = make_bambu_audit_policy(AuditProfile::Production);
             p.forbid_support = false;
@@ -806,6 +819,50 @@ pub fn make_package_audit_policy(
             p.max_outer_wall_q_ratio = Some(1.35);
             p.max_unhopped_outer_wall_crossings = Some(0);
             p.max_gcode_filament_changes = Some(0);
+            p.seam_forbidden_zones = vec![
+                SeamForbiddenZone {
+                    name: "bcm_shell_12h_tri_and_lug".into(),
+                    kind: "cyl_sector".into(),
+                    cx_mm: Some(128.0),
+                    cy_mm: Some(128.0),
+                    r_min_mm: Some(33.0),
+                    r_max_mm: Some(43.0),
+                    z_min_mm: Some(11.0),
+                    z_max_mm: Some(142.0),
+                    angle_min_deg: Some(346.0),
+                    angle_max_deg: Some(14.0),
+                    plate_id: Some(2),
+                    ..SeamForbiddenZone::default()
+                },
+                SeamForbiddenZone {
+                    name: "bcm_shell_3h_hang_slot".into(),
+                    kind: "cyl_sector".into(),
+                    cx_mm: Some(128.0),
+                    cy_mm: Some(128.0),
+                    r_min_mm: Some(33.0),
+                    r_max_mm: Some(43.0),
+                    z_min_mm: Some(2.5),
+                    z_max_mm: Some(9.5),
+                    angle_min_deg: Some(76.0),
+                    angle_max_deg: Some(104.0),
+                    plate_id: Some(2),
+                    ..SeamForbiddenZone::default()
+                },
+                SeamForbiddenZone {
+                    name: "bcm_shell_9h_hang_slot".into(),
+                    kind: "cyl_sector".into(),
+                    cx_mm: Some(128.0),
+                    cy_mm: Some(128.0),
+                    r_min_mm: Some(33.0),
+                    r_max_mm: Some(43.0),
+                    z_min_mm: Some(2.5),
+                    z_max_mm: Some(9.5),
+                    angle_min_deg: Some(256.0),
+                    angle_max_deg: Some(284.0),
+                    plate_id: Some(2),
+                    ..SeamForbiddenZone::default()
+                },
+            ];
             (AuditProfile::PrecisionCf, p)
         }
         "cr2032-battery-case" => {
@@ -888,7 +945,8 @@ pub fn make_universal_preflight_policy(
         enforce_3mf_interop: true,
         forbid_thin_layer_bridges: true,
         max_cf_filament_flow_ratio: Some(1.00),
-        max_sticky_filament_flow_ratio: Some(1.02),
+        max_sticky_filament_flow_ratio: Some(0.985),
+        max_verified_sticky_filament_flow_ratio: Some(1.005),
         forbid_petg_cf_sticky_combo: true,
         forbid_sticky_infill_retraction_skip: true,
         enforce_anti_buildup_budget: true,

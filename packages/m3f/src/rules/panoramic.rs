@@ -1460,9 +1460,10 @@ pub fn audit_panoramic_3mf_static(
     }
 
     // ------------------------------------------------------------------
-    // 12. SCARF-CF-01
+    // 12. SCARF-CF-01 & SCARF-STICKY-02
     // ------------------------------------------------------------------
     checked.push("SCARF-CF-01".to_string());
+    checked.push("SCARF-STICKY-02".to_string());
     let seam_type_g = ps
         .get("seam_slope_type")
         .map(value_to_trimmed_string)
@@ -1472,6 +1473,30 @@ pub fn audit_panoramic_3mf_static(
     let fsh_list = as_list_exact(ps.get("filament_scarf_height"));
     let fst_list = as_list_exact(ps.get("filament_scarf_seam_type"));
     let ov_fil_sc_g = is_truthy_val(ps.get("override_filament_scarf_seam_setting"));
+
+    let slot_is_sticky_non_cf = |ex_1based: usize| -> bool {
+        if slot_is_cf(ex_1based) {
+            return false;
+        }
+        let ft = fil_types
+            .get(ex_1based.saturating_sub(1))
+            .map(String::as_str)
+            .unwrap_or("");
+        if ft.to_ascii_uppercase().contains("TPU") {
+            return false;
+        }
+        classify_material_metal_stickiness(ft) == MetalStickiness::High
+    };
+    let slot_scarf_tag = |ex_1based: usize| -> Option<(&'static str, &'static str)> {
+        if slot_is_cf(ex_1based) {
+            Some(("SCARF-CF-01", "CF 填料"))
+        } else if slot_is_sticky_non_cf(ex_1based) {
+            Some(("SCARF-STICKY-02", "高粘纯料"))
+        } else {
+            None
+        }
+    };
+    let has_sticky_non_cf_used = used_extruders.iter().any(|&ex| slot_is_sticky_non_cf(ex));
 
     let slot_scarf_start_pct =
         |ex_1based: usize, ov_flag: bool, local_sh: Option<f64>| -> Option<f64> {
@@ -1500,12 +1525,22 @@ pub fn audit_panoramic_3mf_static(
         !seam_type_g.is_empty() && seam_type_g != "none"
     };
 
-    if has_cf_used && !seam_type_g.is_empty() && seam_type_g != "none" {
+    if (has_cf_used || has_sticky_non_cf_used) && !seam_type_g.is_empty() && seam_type_g != "none" {
+        let tag_g = if has_cf_used {
+            "SCARF-CF-01"
+        } else {
+            "SCARF-STICKY-02"
+        };
+        let desc_g = if has_cf_used {
+            "CF 填料"
+        } else {
+            "高粘纯料"
+        };
         if let Some(sh_v) = sh_g_base {
             let h0_um = g_lh * (sh_v / 100.0) * 1000.0;
             if h0_um < 24.0 - 1e-6 {
                 failures.push(format!(
-                    "SCARF-CF-01: CF 填料全局斜接缝起步阶高 seam_slope_start_height={sh_v}% @ H={g_lh}mm 绝对清隙仅 {h0_um:.1} μm < 24 μm 纤维清隙下限 (易二次热熨烫出哑光亮斑与刮纤毛躁, 0.20mm 请设 >=15%)"
+                    "{tag_g}: {desc_g}全局斜接缝起步阶高 seam_slope_start_height={sh_v}% @ H={g_lh}mm 绝对清隙仅 {h0_um:.1} μm < 24 μm 清隙下限 (易二次热熨烫刮毛, 0.20mm 请设 >=15%, 0.12mm 请设 >=20%)"
                 ));
             }
         }
@@ -1516,21 +1551,21 @@ pub fn audit_panoramic_3mf_static(
             let h0_um = lh_proc * (sh_proc / 100.0) * 1000.0;
             if h0_um < 24.0 - 1e-6 {
                 failures.push(format!(
-                    "SCARF-CF-01: process_settings_1.config seam_slope_start_height={sh_proc}% @ H={lh_proc}mm 绝对清隙仅 {h0_um:.1} μm < 24 μm"
+                    "{tag_g}: process_settings_1.config seam_slope_start_height={sh_proc}% @ H={lh_proc}mm 绝对清隙仅 {h0_um:.1} μm < 24 μm"
                 ));
             }
         }
         for &ex in &used_extruders {
-            if !slot_is_cf(ex) {
+            let Some((tag_ex, desc_ex)) = slot_scarf_tag(ex) else {
                 continue;
-            }
+            };
             if let Some(raw_fsh) = fsh_list.get(ex.saturating_sub(1))
                 && let Some(sh_f) = parse_f_str(raw_fsh)
             {
                 let h0_um_f = g_lh * (sh_f / 100.0) * 1000.0;
                 if h0_um_f < 24.0 - 1e-6 {
                     failures.push(format!(
-                        "SCARF-CF-01: 槽 {ex} CF 填料 filament_scarf_height={sh_f}% @ H={g_lh}mm 绝对清隙仅 {h0_um_f:.1} μm < 24 μm (0.20mm 请设 >=15%)"
+                        "{tag_ex}: 槽 {ex} {desc_ex} filament_scarf_height={sh_f}% @ H={g_lh}mm 绝对清隙仅 {h0_um_f:.1} μm < 24 μm (0.20mm 请设 >=15%, 0.12mm 请设 >=20%)"
                     ));
                 }
             }
@@ -1539,9 +1574,9 @@ pub fn audit_panoramic_3mf_static(
 
     for (&oid, om) in &ctx.model_settings.objects {
         let ex_o = obj_extruder.get(&oid).copied().unwrap_or(1);
-        if !slot_is_cf(ex_o) {
+        let Some((tag_o, _)) = slot_scarf_tag(ex_o) else {
             continue;
-        }
+        };
         let ov_o = om
             .own_meta
             .get("override_filament_scarf_seam_setting")
@@ -1570,16 +1605,16 @@ pub fn audit_panoramic_3mf_static(
             && lh_o * (sh / 100.0) * 1000.0 < 24.0 - 1e-6
         {
             failures.push(format!(
-                "SCARF-CF-01: 对象 object_id={oid} ({:?}) 继承有效 seam_slope_start_height={sh}% @ H={lh_o}mm 绝对清隙 {:.1} μm < 24 μm",
+                "{tag_o}: 对象 object_id={oid} ({:?}) 继承有效 seam_slope_start_height={sh}% @ H={lh_o}mm 绝对清隙 {:.1} μm < 24 μm",
                 name_for(oid),
                 lh_o * sh * 10.0
             ));
         }
     }
     for &(ref lbl, oid_p, ex_p, pm) in &part_scopes {
-        if !slot_is_cf(ex_p) {
+        let Some((tag_p, _)) = slot_scarf_tag(ex_p) else {
             continue;
-        }
+        };
         let om_b = ctx.model_settings.objects.get(&oid_p).map(|o| &o.own_meta);
         let ov_p = pm
             .get("override_filament_scarf_seam_setting")
@@ -1612,15 +1647,15 @@ pub fn audit_panoramic_3mf_static(
             && lh_p * (sh / 100.0) * 1000.0 < 24.0 - 1e-6
         {
             failures.push(format!(
-                "SCARF-CF-01: {lbl} 继承有效 seam_slope_start_height={sh}% @ H={lh_p}mm 绝对清隙 {:.1} μm < 24 μm",
+                "{tag_p}: {lbl} 继承有效 seam_slope_start_height={sh}% @ H={lh_p}mm 绝对清隙 {:.1} μm < 24 μm",
                 lh_p * sh * 10.0
             ));
         }
     }
     for &(ref lbl, oid_r, ex_r, rm) in &lcr_scopes {
-        if !slot_is_cf(ex_r) {
+        let Some((tag_r, _)) = slot_scarf_tag(ex_r) else {
             continue;
-        }
+        };
         let om_b = oid_r.and_then(|o| ctx.model_settings.objects.get(&o).map(|x| &x.own_meta));
         let ov_r = rm
             .get("override_filament_scarf_seam_setting")
@@ -1653,7 +1688,7 @@ pub fn audit_panoramic_3mf_static(
             && lh_r * (sh / 100.0) * 1000.0 < 24.0 - 1e-6
         {
             failures.push(format!(
-                "SCARF-CF-01: {lbl} 继承有效 seam_slope_start_height={sh}% @ H={lh_r}mm 绝对清隙 {:.1} μm < 24 μm",
+                "{tag_r}: {lbl} 继承有效 seam_slope_start_height={sh}% @ H={lh_r}mm 绝对清隙 {:.1} μm < 24 μm",
                 lh_r * sh * 10.0
             ));
         }

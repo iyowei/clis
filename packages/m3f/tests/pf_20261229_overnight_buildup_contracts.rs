@@ -689,6 +689,43 @@ fn sc13_distinguishes_straight_wall_short_steps_from_curved_stl_chords() {
         "Curved STL chord tessellation (4 deg/vertex) must NOT falsely trigger SC-13, got: {:?}",
         rep_curved.failures
     );
+
+    // Case C: small closed honeycomb cell loops (P=15.85 mm < 45 mm, where Bambu Studio 02.09
+    // emits fixed ~0.66 mm steps regardless of seam_slope_steps=8..15) paired with a compliant
+    // large contour (P>=45 mm, 1.47 mm steps) must NOT falsely trigger SC-13.
+    let mut g_hex = String::from("; filament_diameter: 1.75\n; filament_type = PETG-CF\nM83\n");
+    for layer in 1..=8usize {
+        let z0 = layer as f64 * 0.20;
+        g_hex.push_str(&format!(
+            "; CHANGE_LAYER\n; Z_HEIGHT: {z0:.2}\n; LAYER_HEIGHT: 0.20\n; OBJECT_ID: 1\n; FEATURE: Outer wall\n; LINE_WIDTH: 0.45\n"
+        ));
+        // Small 15.85 mm closed cell loop with 0.66 mm steps
+        g_hex.push_str(&format!("G1 X10 Y10 Z{z0:.4} F2400\n"));
+        let mut hx = 10.0_f64;
+        let mut hz = z0;
+        for _ in 0..20 {
+            hx += 0.66;
+            hz += 0.006;
+            g_hex.push_str(&format!("G1 X{hx:.3} Y10 Z{hz:.4} E0.015 F2400\n"));
+        }
+        g_hex.push_str(&format!("G1 X{hx:.3} Y11 Z{hz:.4} E0.02 F2400\nG1 X10 Y11 Z{hz:.4} E0.10 F2400\nG1 X10 Y10 Z{hz:.4} E0.02 F2400\n"));
+        // Separate compliant large outer contour (P=140 mm, 1.47 mm steps)
+        g_hex.push_str(&format!("G1 X0 Y0 Z{z0:.4} F2400\n"));
+        let mut lx = 0.0_f64;
+        let mut lz = z0;
+        for _ in 0..15 {
+            lx += 1.47;
+            lz += 0.009;
+            g_hex.push_str(&format!("G1 X{lx:.3} Y0 Z{lz:.4} E0.04 F2400\n"));
+        }
+        g_hex.push_str(&format!("G1 X40 Y0 Z{lz:.4} E0.5 F2400\nG1 X40 Y30 Z{lz:.4} E0.7 F2400\nG1 X0 Y30 Z{lz:.4} E0.9 F2400\nG1 X0 Y0 Z{lz:.4} E0.7 F2400\n"));
+    }
+    let rep_hex = analyze_gcode_text(&g_hex, &inp);
+    assert!(
+        !rep_hex.failures.iter().any(|f| f.contains("SC-13")),
+        "Small closed honeycomb cells (<45mm) with compliant large contour must NOT falsely trigger SC-13, got: {:?}",
+        rep_hex.failures
+    );
 }
 
 #[test]

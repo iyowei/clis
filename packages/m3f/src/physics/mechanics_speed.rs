@@ -1696,7 +1696,7 @@ pub fn calc_vlh_scarf_clearance_override(
     }
     let mat = get_material_profile(material_id)?;
     let is_cf = mat.fiber_volume_fraction > 0.0 || material_id.to_ascii_uppercase().contains("CF");
-    let h0_min_um = if is_cf {
+    let h0_min_um = if is_cf || !mat.is_elastomer {
         VLH_SCARF_MIN_CLEARANCE_CF_UM
     } else {
         VLH_SCARF_MIN_CLEARANCE_NEAT_UM

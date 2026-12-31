@@ -320,37 +320,51 @@ fn m900_k_re() -> &'static Regex {
 pub fn audit_gcode_pressure_advance_window(
     gcode_text: &str,
     material_id: &str,
+    require_explicit_m900: bool,
 ) -> (bool, Vec<f64>, Vec<String>) {
-    let has_layer_markers =
-        gcode_text.contains("; CHANGE_LAYER") || gcode_text.contains(";LAYER_CHANGE");
-    let body_owned: String;
-    let scan_text: &str = if has_layer_markers {
-        let mut body_lines = Vec::new();
-        let mut in_body = false;
-        for ln in gcode_text.lines() {
-            let s = ln.trim();
-            if !in_body && (s.starts_with("; CHANGE_LAYER") || s.starts_with(";LAYER_CHANGE")) {
-                in_body = true;
-            }
-            if in_body
-                && (s.starts_with("; MACHINE_END_GCODE")
-                    || s.starts_with("; EXECUTABLE_BLOCK_END")
-                    || s.starts_with("; END gcode"))
-            {
-                break;
-            }
-            if in_body {
-                body_lines.push(ln);
-            }
+    // Scan executable G-code outside config/comment/end-macro blocks so Bambu Studio's
+    // `filament_start_gcode` (`M900 K...` emitted prior to `; CHANGE_LAYER`) is properly observed.
+    let mut exec_lines = Vec::new();
+    let mut in_config_block = false;
+    let mut in_end_macro = false;
+    for ln in gcode_text.lines() {
+        let s = ln.trim();
+        if s.starts_with("; CONFIG_BLOCK_START") {
+            in_config_block = true;
+            continue;
         }
-        body_owned = body_lines.join("\n");
-        &body_owned
-    } else {
-        gcode_text
-    };
+        if s.starts_with("; CONFIG_BLOCK_END") {
+            in_config_block = false;
+            continue;
+        }
+        if in_config_block {
+            continue;
+        }
+        if s.starts_with("; MACHINE_END_GCODE") && !s.starts_with("; MACHINE_END_GCODE_END") {
+            in_end_macro = true;
+            continue;
+        }
+        if s.starts_with("; EXECUTABLE_BLOCK_END") || s.starts_with("; END gcode") {
+            break;
+        }
+        if in_end_macro {
+            continue;
+        }
+        if s.starts_with(';') || s.is_empty() {
+            continue;
+        }
+        let code = match s.find(';') {
+            Some(pos) => s[..pos].trim(),
+            None => s,
+        };
+        if !code.is_empty() {
+            exec_lines.push(code);
+        }
+    }
+    let scan_text = exec_lines.join("\n");
 
     let mut vals_set: BTreeSet<i64> = BTreeSet::new();
-    for cap in m900_k_re().captures_iter(scan_text) {
+    for cap in m900_k_re().captures_iter(&scan_text) {
         if let Some(m) = cap.get(1)
             && let Some(fv) = parse_f(m.as_str())
         {
@@ -358,6 +372,15 @@ pub fn audit_gcode_pressure_advance_window(
         }
     }
     if vals_set.is_empty() {
+        if require_explicit_m900 {
+            return (
+                false,
+                Vec::new(),
+                vec![format!(
+                    "PA-01: 3MF 已启用 enable_pressure_advance=1, 但实切 G-code 中未检出任何有效 M900 K<val> 指令 (请检查 {material_id} 槽 filament_start_gcode 是否注入 M900)"
+                )],
+            );
+        }
         return (true, Vec::new(), Vec::new());
     }
     let uniq: Vec<f64> = vals_set

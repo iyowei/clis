@@ -35,7 +35,9 @@ use crate::physics::mechanics_speed::{
 };
 use crate::physics::print_readiness::{
     FilamentDryRecord, FlowPaCalibrationRecord, PrintReadinessManifest,
+    has_contradictory_unverified_note, is_provisional_dry_note, is_strong_hygro_material,
     load_print_readiness_manifest, parse_iso_date, save_print_readiness_manifest,
+    spool_age_batch_for_stock,
 };
 use crate::physics::round_n;
 use crate::physics::thermal_bridge::{
@@ -122,6 +124,8 @@ pub struct DetectedFilamentSlot {
     pub nozzle_temp_c: Option<f64>,
     pub bed_temp_c: Option<f64>,
     pub flow_ratio: Option<f64>,
+    #[serde(default)]
+    pub pressure_advance_k: Option<f64>,
     pub mvs_mm3s: Option<f64>,
     pub aux_fan_pct: Option<f64>,
     pub is_fiber_filled: bool,
@@ -408,6 +412,7 @@ fn extract_3mf_auto_facts(
 
     let noz_temps = as_list_exact(ps.get("nozzle_temperature"));
     let flows = as_list_exact(ps.get("filament_flow_ratio"));
+    let pa_list = as_list_exact(ps.get("pressure_advance"));
     let mvs_list = as_list_exact(ps.get("filament_max_volumetric_speed"));
     let aux_list = as_list_exact(ps.get("additional_cooling_fan_speed"));
 
@@ -523,6 +528,7 @@ fn extract_3mf_auto_facts(
             nozzle_temp_c: slot_val(&noz_temps, idx0),
             bed_temp_c: extract_bed_temp_for_slot(ps, idx0, n_fil),
             flow_ratio: slot_val(&flows, idx0),
+            pressure_advance_k: slot_val(&pa_list, idx0),
             mvs_mm3s: slot_val(&mvs_list, idx0),
             aux_fan_pct: slot_val(&aux_list, idx0),
             is_fiber_filled: is_fiber,
@@ -941,17 +947,44 @@ pub fn collect_missing_prerequisites(
             .bed_temp_c
             .unwrap_or_else(|| material_ref_bed_temp_c(&sl.base_material_id));
         let sealed = dry_rec.map(|r| r.sealed_container).unwrap_or(true);
-        let eff_days = solve_ambient_hygro_dry_window(
+        let dry_hours = dry_rec.map(|r| r.drying_hours).unwrap_or(8.0);
+        let dry_batch = dry_key.map(spool_age_batch_for_stock).unwrap_or("unknown");
+        let is_prov_short = dry_rec.is_some_and(|r| {
+            is_strong_hygro_material(&sl.base_material_id)
+                && (r.drying_hours + 1e-6 < 18.0 || is_provisional_dry_note(&r.note))
+        });
+        let mut eff_days = solve_ambient_hygro_dry_window(
             &sl.base_material_id,
             Some(ambient),
             sealed,
-            8.0,
-            "nominal",
-            None,
+            dry_hours,
+            dry_batch,
+            Some(manifest.dry_max_age_days),
             bed_t,
         )
         .map(|w| w.effective_dry_max_age_days)
         .unwrap_or(30.0);
+        let mut prov_dry_blocked = false;
+        if is_prov_short && matches!(dry_batch, "older_batch" | "unknown") {
+            let cons_amb = AmbientEnvironment {
+                indoor_temp_c: Some(23.0),
+                indoor_rh_pct: Some(60.0),
+                ..AmbientEnvironment::nominal()
+            };
+            let cons_days = solve_ambient_hygro_dry_window(
+                &sl.base_material_id,
+                Some(&cons_amb),
+                sealed,
+                dry_hours,
+                "older_batch",
+                Some(manifest.dry_max_age_days),
+                bed_t,
+            )
+            .map(|w| w.effective_dry_max_age_days)
+            .unwrap_or(eff_days);
+            eff_days = eff_days.min(cons_days);
+            prov_dry_blocked = true;
+        }
 
         let mut need_dry_q = false;
         let mut reason_tail = "账本中尚无该卷耗材的烘干/拆封干燥记录".to_string();
@@ -966,8 +999,13 @@ pub fn collect_missing_prerequisites(
                     let age = (today - d_at).num_days() as f64;
                     if age > eff_days + 1e-6 {
                         need_dry_q = true;
+                        let tag = if prov_dry_blocked {
+                            "DRY-PROV-01 needs-redry: "
+                        } else {
+                            ""
+                        };
                         reason_tail = format!(
-                            "上次烘干距今 {} 天 > 当前本地温湿度有效窗 {eff_days:.1} 天 ({})",
+                            "{tag}上次烘干距今 {} 天 ({dry_hours}h, batch={dry_batch}) > 保守等效有效窗 {eff_days:.2} 天 ({})",
                             age as i64,
                             dry_key.unwrap_or(&sl.material_key)
                         );
@@ -985,19 +1023,25 @@ pub fn collect_missing_prerequisites(
             };
             let rec_hours = if sl.base_material_id.starts_with("PLA") {
                 8
+            } else if is_strong_hygro_material(&sl.base_material_id) {
+                18
             } else {
                 12
             };
             let target_key = dry_key.unwrap_or(&sl.material_key);
+            let mut aff_gates = vec!["AST-01".into(), "ABU-01".into(), "HYGRO-DRY".into()];
+            if prov_dry_blocked {
+                aff_gates.push("DRY-PROV-01".into());
+            }
             questions.push(PrerequisiteQuestion {
                 question_id: format!("Q_FILAMENT_DRYING_STATE:{target_key}"),
                 category: "drying".into(),
                 blocking: true,
                 prompt_zh: format!(
-                    "耗材卷「{target_key}」({reason_tail}): 请确认当前烘干/防潮状态 (建议 {rec_temp}°C × {rec_hours}h, 当前本地湿度下密封有效期 {eff_days:.1} 天)。"
+                    "耗材卷「{target_key}」({reason_tail}): 请确认当前烘干/防潮状态 (建议 {rec_temp}°C × {rec_hours}h, 当前保守湿度下密封有效期 {eff_days:.2} 天)。"
                 ),
                 physics_reason: "Fick-Arrhenius 吸湿动力学表明湿料微泡汽化会虚增模口膨胀并诱发拉丝/热端积料; 代码无法直接测含水率, 必须由人类确认真实干燥状态。".into(),
-                affected_gates: vec!["AST-01".into(), "ABU-01".into(), "HYGRO-DRY".into()],
+                affected_gates: aff_gates,
                 options: vec![
                     PrerequisiteOption {
                         value: "dried_sealed".into(),
@@ -1050,6 +1094,14 @@ pub fn collect_missing_prerequisites(
                             Some(format!(
                                 "3MF 喷头温度 {sl_t}°C 偏离标定温度 {cal_t}°C 超过 ±{CALIBRATION_TEMP_COUPLING_MAX_DELTA_C}°C (需重校 Flow/PA)"
                             ))
+                        } else if rec.flow_verified_physical
+                            && has_contradictory_unverified_note(&rec.note)
+                        {
+                            Some(format!(
+                                "CAL-CONSIST-01: 账本 {} 标记 flow_verified_physical=true 但备注自相矛盾 ({:?})",
+                                cal_key.unwrap_or(&sl.material_key),
+                                rec.note
+                            ))
                         } else if !rec.flow_verified_physical {
                             Some(format!(
                                 "账本记录 {} 当前使用官方默认流量 (flow_verified_physical=False, 待实打校准卡验证)",
@@ -1093,6 +1145,7 @@ pub fn collect_missing_prerequisites(
                         "SC-01".into(),
                         "SRF-01".into(),
                         "FLOW-CAL".into(),
+                        "CAL-CONSIST-01".into(),
                     ],
                     options: vec![
                         PrerequisiteOption {
@@ -1584,7 +1637,61 @@ pub fn audit_3mf_preflight(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
 
+    // CAL-CONSIST-01 cross-check: ledger cleanliness, 3MF vs ledger flow/PA parity, and unverified flow ceiling
+    let mut cal_consist_failures = Vec::new();
+    let is_prod_track = matches!(
+        track,
+        "production" | "production_strict" | "repo_production"
+    );
+    let mut seen_cal_chk = BTreeSet::new();
+    for sl in &detected_slots {
+        if sl.resolution_tier == "unknown" || !seen_cal_chk.insert(sl.material_key.clone()) {
+            continue;
+        }
+        let Some((cal_k, rec)) = lookup_calibration_record(&manifest, sl) else {
+            continue;
+        };
+        if rec.flow_verified_physical && has_contradictory_unverified_note(&rec.note) {
+            cal_consist_failures.push(format!(
+                "CAL-CONSIST-01: 账本 {cal_k:?} 标记 flow_verified_physical=true 但备注自相矛盾 ({:?}), 严禁脏账本假绿",
+                rec.note
+            ));
+        }
+        if let Some(sl_flow) = sl.flow_ratio
+            && (sl_flow - rec.flow_ratio).abs() > 0.005 + 1e-9
+        {
+            cal_consist_failures.push(format!(
+                "CAL-CONSIST-01: 3MF 槽 {} ({}) filament_flow_ratio={sl_flow:.4} 与账本 {cal_k:?} ({:.4}) 偏差 > 0.005",
+                sl.slot_index, sl.material_key, rec.flow_ratio
+            ));
+        }
+        if let Some(sl_pa) = sl.pressure_advance_k
+            && (sl_pa - rec.pressure_advance_k).abs() > 0.003 + 1e-9
+        {
+            cal_consist_failures.push(format!(
+                "CAL-CONSIST-01: 3MF 槽 {} ({}) pressure_advance={sl_pa:.4} 与账本 {cal_k:?} ({:.4}) 偏差 > 0.003",
+                sl.slot_index, sl.material_key, rec.pressure_advance_k
+            ));
+        }
+        if is_prod_track
+            && !rec.flow_verified_physical
+            && let Some(sl_flow) = sl.flow_ratio
+            && sl_flow > 0.96 + 1e-6
+            && matches!(sl.base_material_id.as_str(), "PETG" | "PETG-CF")
+        {
+            cal_consist_failures.push(format!(
+                "CAL-CONSIST-01: 生产轨下账本 {cal_k:?} 未实测 (flow_verified_physical=false), 3MF 槽 {} ({}) filament_flow_ratio={sl_flow:.4} > 防过挤天花板 0.96",
+                sl.slot_index, sl.material_key
+            ));
+        }
+    }
+
     if !missing_qs.is_empty() {
+        let cal_fix = if cal_consist_failures.is_empty() {
+            Vec::new()
+        } else {
+            build_fix_actions(&cal_consist_failures, &[])
+        };
         return Ok(UniversalThreeMFAuditReport {
             archive_path: path.to_string_lossy().into_owned(),
             track: track.to_string(),
@@ -1592,8 +1699,16 @@ pub fn audit_3mf_preflight(
             exit_code: EXIT_NEEDS_PREREQUISITES,
             auto_extracted: facts,
             detail: format!(
-                "[NEEDS_PREREQUISITES] {arch_name}: 缺少 {} 项不得不由人类确认的最前置信息, 已拒绝盲猜兜底, 请先回答 missing_prerequisites 并写入账本或传参后复检",
-                missing_qs.len()
+                "[NEEDS_PREREQUISITES] {arch_name}: 缺少 {} 项不得不由人类确认的最前置信息{}, 已拒绝盲猜兜底, 请先回答 missing_prerequisites 并写入账本或传参后复检",
+                missing_qs.len(),
+                if cal_consist_failures.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " 且触发 {} 项 CAL-CONSIST-01 账本/3MF 不一致",
+                        cal_consist_failures.len()
+                    )
+                }
             ),
             missing_prerequisites: missing_qs,
             unverified_calibrations: unverified_cals,
@@ -1611,9 +1726,9 @@ pub fn audit_3mf_preflight(
             irn_passed: None,
             irn_failures: Vec::new(),
             material_recommendations: Vec::new(),
-            failures: Vec::new(),
+            failures: cal_consist_failures,
             warnings: Vec::new(),
-            fix_actions: Vec::new(),
+            fix_actions: cal_fix,
             panoramic_checked_gates: Vec::new(),
             plate_count: 0,
             total_object_count: 0,
@@ -1623,7 +1738,7 @@ pub fn audit_3mf_preflight(
     }
 
     // Step 2: Full-stack physics & 3MF static gates
-    let mut all_failures = Vec::new();
+    let mut all_failures = cal_consist_failures;
     let mut all_warnings = unverified_cals.clone();
     let mut chamber_reps = Vec::new();
     let mut hdt_reps = Vec::new();
@@ -1963,6 +2078,9 @@ pub fn audit_3mf_preflight(
         "VLH-",
         "SCARF-VLH-",
         "SCARF-CF-",
+        "SCARF-STICKY-",
+        "DRY-PROV-",
+        "CAL-CONSIST-",
         "BRG-DWELL-",
         "BYOBJ-",
         "PLW-",

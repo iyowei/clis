@@ -996,7 +996,7 @@ G1 X49 Y49 E1.9 F2400
         for k_bad in [-0.01, -0.5, 0.18, 0.35] {
             let gc =
                 format!("; CHANGE_LAYER\n; Z_HEIGHT: 0.2\nM900 K{k_bad}\n; MACHINE_END_GCODE\n");
-            let (ok, _, fails) = audit_gcode_pressure_advance_window(&gc, "PETG-CF");
+            let (ok, _, fails) = audit_gcode_pressure_advance_window(&gc, "PETG-CF", false);
             assert!(!ok && fails.iter().any(|f| f.contains("PA-01")));
             executed_mutants += 1;
         }
@@ -1504,7 +1504,7 @@ fn phase3_real_print_failure_pf_20261221_0863965d_fixture_coverage() {
     assert_eq!(sc_cf, (false, "20%".to_string()));
     assert_eq!(
         calc_vlh_scarf_clearance_override("polymaker_petg", 0.12, mat_nozzle).unwrap(),
-        Some((false, "17%".to_string()))
+        Some((false, "20%".to_string()))
     );
     assert!(
         calc_vlh_scarf_clearance_override("bambu_pla_basic", 0.12, mat_nozzle)

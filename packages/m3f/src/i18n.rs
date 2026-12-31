@@ -348,7 +348,25 @@ pub fn english_gate_family_summary(code: &str) -> Option<&'static str> {
         "SCARF-CF-01" => {
             Some("Carbon/glass-fiber scarf seam minimum start height clearance violated")
         }
+        "SCARF-STICKY-02" => {
+            Some("High-stickiness neat polymer scarf seam start height clearance below 24 um")
+        }
+        "SC-14" => Some("Scarf seam mid-ramp speed or cooling fan shock exceeded safe threshold"),
         "BRG-DWELL-01" => Some("Post-bridge dwell thermal penetration recovery speed violated"),
+        "BRG-DWELL-02" => Some("Single-layer low-speed crawl dwell exceeded thermal budget"),
+        "DRY-PROV-01" => {
+            Some("Provisional drying window expired under conservative 23C/60%RH model")
+        }
+        "CAL-CONSIST-01" => {
+            Some("Calibration ledger contradicts 3MF settings or physical verification note")
+        }
+        "PA-02" => Some("Missing or mismatched M900 K command in filament_start_gcode"),
+        "AST-09" => {
+            Some("High-stickiness deretraction speed or neat-polymer wipe/retract rule violated")
+        }
+        "AST-10" => Some("Excessive unwiped micro-island retractions in sliced G-code"),
+        "AST-11" => Some("Excessive chained travel detour distance in sliced G-code"),
+        "VLH-CHURN-01" => Some("Non-monotonic high-frequency VLH oscillation within 5 mm Z window"),
         "VLH-BUF-01" => Some("Variable layer height first-layer buffer height below 0.60 mm"),
         "VLH-SQZ-01" => {
             Some("Variable layer height thin-layer extrusion squeeze/aspect ratio exceeded")

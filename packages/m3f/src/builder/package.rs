@@ -716,6 +716,7 @@ fn build_project_settings(
     let noz_t0_vec = rep_n(fmt_num(f.nozzle_temp_initial_c));
     let ret_len_vec = rep_n(fmt_num(f.retraction_length_mm));
     let ret_spd_vec = rep_n(fmt_num(f.retraction_speed_mm_s));
+    let deret_spd_vec = rep_n(fmt_num(f.deretraction_speed_mm_s));
     let zhop_vec = rep_n(fmt_num(f.z_hop_mm));
     let zhop_type_vec = rep_n(f.z_hop_type.clone());
     let slow_min_vec = rep_n(fmt_num(f.slow_down_min_speed_mm_s));
@@ -742,14 +743,20 @@ fn build_project_settings(
     );
     ps.insert("filament_retraction_length".into(), ret_len_vec);
     ps.insert("filament_retraction_speed".into(), ret_spd_vec);
+    ps.insert("filament_deretraction_speed".into(), deret_spd_vec);
     ps.insert("filament_wipe".into(), rep_n("1".into()));
     ps.insert(
         "filament_wipe_distance".into(),
         rep_n(fmt_num(p.wipe_distance_mm)),
     );
+    let eff_rbw_pct = if f.material_key == "polymaker_petg" {
+        p.retract_before_wipe_pct.clamp(75, 85)
+    } else {
+        p.retract_before_wipe_pct.clamp(60, 85)
+    };
     ps.insert(
         "filament_retract_before_wipe".into(),
-        rep_n(format!("{}%", p.retract_before_wipe_pct)),
+        rep_n(format!("{eff_rbw_pct}%")),
     );
     ps.insert("filament_z_hop".into(), zhop_vec);
     ps.insert("filament_z_hop_types".into(), zhop_type_vec);
@@ -758,6 +765,13 @@ fn build_project_settings(
     ps.insert(
         "pressure_advance".into(),
         json!([fmt_num(f.pressure_advance_k)]),
+    );
+    ps.insert(
+        "filament_start_gcode".into(),
+        json!([format!(
+            "; filament start gcode\nM900 K{:.4} L1000 M10\n",
+            f.pressure_advance_k
+        )]),
     );
     ps.insert(
         "required_nozzle_HRC".into(),
@@ -1028,6 +1042,7 @@ fn build_project_settings(
         "fan_max_speed",
         "fan_min_speed",
         "filament_colour",
+        "filament_deretraction_speed",
         "filament_extruder_variant",
         "filament_flow_ratio",
         "filament_max_volumetric_speed",
@@ -1040,6 +1055,7 @@ fn build_project_settings(
         "filament_scarf_seam_type",
         "filament_settings_id",
         "filament_shrink",
+        "filament_start_gcode",
         "filament_type",
         "filament_vendor",
         "filament_wipe",

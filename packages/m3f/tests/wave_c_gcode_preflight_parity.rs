@@ -243,7 +243,8 @@ fn wave_c_stage2_gcode_mutants_and_slicer_fail_closed() {
 
     // 2. PA-01 negative & overshoot M900 K inside executable body
     let bad_pa_gcode = "; CHANGE_LAYER\n; Z_HEIGHT: 0.2\nM900 K-0.02\nM900 K0.25\n; MACHINE_END_GCODE\nM900 K0.00\n";
-    let (pa_ok, pa_vals, pa_fails) = audit_gcode_pressure_advance_window(bad_pa_gcode, "PETG-CF");
+    let (pa_ok, pa_vals, pa_fails) =
+        audit_gcode_pressure_advance_window(bad_pa_gcode, "PETG-CF", false);
     assert!(!pa_ok);
     assert_eq!(pa_vals, vec![-0.02, 0.25]);
     assert_eq!(pa_fails.len(), 2);

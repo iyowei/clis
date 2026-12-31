@@ -32,7 +32,7 @@ static Z_SCOPE_RE: OnceLock<Regex> = OnceLock::new();
 fn gate_re() -> &'static Regex {
     GATE_RE.get_or_init(|| {
         Regex::new(
-            r"\b((?:AIRDUCT|BYOBJ|PLW|MMU|SUP|ARC|TML|HULL|EFC|SMF|VFA|PA|WRP|TIP|MLT|LAY|DIM|CFN|PRV|SPD|OHC|ILA|DLM|TSP|BSP|BTM|IRN|VLH|SCARF-STICKY-IW|SCARF-VLH|SCARF-CF|WALL-PACK|BRG-DWELL|BRG|SC|STR|AST|RPL|SRF|CHD|CHAMBER|HDT|CUSTOM-TDS|ENUM|HSI|NOZ|GUI-SLOT|STK-CATALOG|ROUNDTRIP|MESH|ZIP|OPC)(?:-[A-Za-z0-9]+)*)\b",
+            r"\b((?:AIRDUCT|BYOBJ|PLW|MMU|SUP|ARC|TML|HULL|EFC|SMF|VFA|PA|WRP|TIP|MLT|LAY|DIM|CFN|PRV|SPD|OHC|ILA|DLM|TSP|BSP|BTM|IRN|VLH|SCARF-STICKY-IW|SCARF-STICKY|SCARF-VLH|SCARF-CF|WALL-PACK|BRG-DWELL|DRY-PROV|CAL-CONSIST|BRG|SC|STR|AST|RPL|SRF|CHD|CHAMBER|HDT|CUSTOM-TDS|ENUM|HSI|NOZ|GUI-SLOT|STK-CATALOG|ROUNDTRIP|MESH|ZIP|OPC)(?:-[A-Za-z0-9]+)*)\b",
         )
         .expect("static gate regex is valid")
     })
@@ -277,6 +277,76 @@ const FIX_RULES: &[(&str, &str, &str, &str, bool)] = &[
         "internal_solid_infill_speed (桥后第 +3 层及以上)",
         "桥层/+1/+2 保持 10 mm/s, 第 +3 层起按 calc_post_bridge_dwell_recovery_speed 提速至 25..40 mm/s",
         "一维导热穿透 δ_T/H = sqrt(α*D_flat/v)/H <= 0.36",
+        true,
+    ),
+    (
+        "BRG-DWELL-02",
+        "桥接封顶区间拆分与 internal_solid_infill_speed",
+        "将桥接净层 (10 mm/s, <=1.5*H) 与桥后封顶实心层拆开并提速至 >=25..35 mm/s, 控制单层慢速挤出耗时 <=180s (纯料)/240s (CF)",
+        "单层超长低速驻留热积聚导致焦黑滴胶与软化刮擦",
+        true,
+    ),
+    (
+        "DRY-PROV-01",
+        "filament_dry_records",
+        "强吸湿耗材 (>=18h@65–70°C) 重烘密封并运行 m3f record --dry 登记",
+        "Fick-Arrhenius 吸湿动力学保守 23°C/60%RH 基准防湿料汽爆与拉丝",
+        false,
+    ),
+    (
+        "CAL-CONSIST-01",
+        "docs/print_readiness.json ↔ filament_flow_ratio / pressure_advance",
+        "修正矛盾账本标记或重标定 Flow/PA 后用 m3f record --calibration 回填, 未实测生产轨流量不得 >0.96",
+        "反脏账本假绿与跨载体流量/压力提前一致性约束",
+        false,
+    ),
+    (
+        "PA-02",
+        "filament_start_gcode (M900 K)",
+        "开启 enable_pressure_advance=1 时在 filament_start_gcode 显式写入 M900 K<val> L1000 M10 并同步双载体",
+        "防止切片静默漏发 PA 指令致拐角鼓包/内腔拉丝",
+        true,
+    ),
+    (
+        "AST-09",
+        "filament_deretraction_speed / filament_wipe / filament_wipe_distance / filament_retract_before_wipe / filament_retraction_length",
+        "显式设定 deretraction_speed <= retraction_speed (禁 'nil'); 高粘纯料设 wipe='1', wipe_distance>=1.2mm, retract_before_wipe ∈ [75%, 85%], retraction_length>=1.0mm",
+        "防复挤过快泵瘤与残压拉丝 (兼容 SC-08 <=85%)",
+        true,
+    ),
+    (
+        "AST-10",
+        "wall_loops / detect_narrow_internal_solid_infill / 几何壁厚",
+        "降低窄筋区 wall_loops 或优化凹槽壁厚, 消除大量未擦拭微岛回抽 (>300/件且 >25%)",
+        "未擦拭微岛回抽爆炸诱发蛛网粗丝与瘤粒",
+        true,
+    ),
+    (
+        "AST-11",
+        "max_travel_detour_distance / 回抽与擦拭策略",
+        "收敛 max_travel_detour_distance 至 20..25 mm 并消除窄筋碎岛, 控制连续空移折线 <=80 mm",
+        "超长串联绕行空移导致热端持续流涎滴胶",
+        true,
+    ),
+    (
+        "SCARF-STICKY-02",
+        "seam_slope_start_height / filament_scarf_height",
+        "高粘纯料全继承链满足 h_start = pct * H >= 24 μm (0.20mm 设 >=15%, 0.12mm 设 >=20%)",
+        "高粘熔体薄层斜接缝最小清隙防二次热熨烫刮毛",
+        true,
+    ),
+    (
+        "SC-14",
+        "seam_position / rot_z_deg / overhang_fan_threshold / 速度平滑",
+        "将接缝迁至平滑直筒光面并避免悬垂孔口中途变速 (>1.8x) 或风扇阶跃 (>=30%)",
+        "斜接缝段内速度/冷却阶跃诱发局部压力冲击与撕裂刮痕",
+        true,
+    ),
+    (
+        "VLH-CHURN-01",
+        "layer_config_ranges (VLH 平滑带合并)",
+        "合并 <=5 mm Z 窗内高频往返震荡的层高区间 (切换 <6 次或保持单调过渡)",
+        "短距非单调层高往返震荡导致熔腔压力失稳与横纹",
         true,
     ),
     (

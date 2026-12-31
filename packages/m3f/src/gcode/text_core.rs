@@ -116,6 +116,8 @@ pub struct BridgePostLayerEvent {
     pub internal_solid_mean_line_width_mm: f64,
     pub internal_solid_p90_line_width_mm: f64,
     pub has_top_surface: bool,
+    #[serde(default)]
+    pub plate_layer_seal_len_mm: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -221,6 +223,34 @@ pub struct RawGcodeTextMetrics {
     pub max_inner_wall_shear_s_inv: f64,
     #[serde(default)]
     pub max_iw_speed_jump_mm_s: f64,
+    #[serde(default)]
+    pub total_retraction_count: usize,
+    #[serde(default)]
+    pub unwiped_retraction_count: usize,
+    #[serde(default)]
+    pub unwiped_retraction_pct: f64,
+    #[serde(default)]
+    pub max_chained_travel_mm: f64,
+    #[serde(default)]
+    pub chained_travel_gt_40mm_count: usize,
+    #[serde(default)]
+    pub max_chained_detour_mm: f64,
+    #[serde(default)]
+    pub chained_detour_gt_80mm_count: usize,
+    #[serde(default)]
+    pub max_single_layer_crawl_dwell_s: f64,
+    #[serde(default)]
+    pub worst_crawl_dwell_layer: usize,
+    #[serde(default)]
+    pub worst_crawl_dwell_z_mm: f64,
+    #[serde(default)]
+    pub vlh_churn_window_z_start: f64,
+    #[serde(default)]
+    pub vlh_churn_window_z_end: f64,
+    #[serde(default)]
+    pub vlh_churn_switches: usize,
+    #[serde(default)]
+    pub vlh_churn_reversals: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -466,6 +496,28 @@ pub fn analyze_gcode_text_core(
     let mut last_bridge_layer_by_obj: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
     let mut max_iw_speed_jump_mm_s = 0.0_f64;
+    let mut total_retraction_count: usize = 0;
+    let mut unwiped_retraction_count: usize = 0;
+    let mut in_wipe_block = false;
+    let mut wipe_xy_accum_mm = 0.0_f64;
+    let mut cur_retract_wiped = false;
+    let mut pending_retract = false;
+    let mut in_chained_travel = false;
+    let mut chained_travel_mm = 0.0_f64;
+    let mut travel_hops: usize = 0;
+    let mut travel_start_x = 0.0_f64;
+    let mut travel_start_y = 0.0_f64;
+    let mut max_chained_travel_mm = 0.0_f64;
+    let mut chained_travel_gt_40mm_count: usize = 0;
+    let mut max_chained_detour_mm = 0.0_f64;
+    let mut chained_detour_gt_80mm_count: usize = 0;
+    let mut cur_layer_crawl_dwell_s = 0.0_f64;
+    let mut max_single_layer_crawl_dwell_s = 0.0_f64;
+    let mut worst_crawl_dwell_layer: usize = 0;
+    let mut worst_crawl_dwell_z_mm = 0.0_f64;
+    let mut obj_layer_h_seq: FxHashMap<String, Vec<(f64, f64)>> = FxHashMap::default();
+    let mut obj_last_non_brg_z: FxHashMap<String, f64> = FxHashMap::default();
+    let mut layer_seal_len_by_z: FxHashMap<i32, f64> = FxHashMap::default();
     let one_minus_pi_4 = 1.0 - PI / 4.0;
     let tau = 2.0 * PI;
 
@@ -548,6 +600,43 @@ pub fn analyze_gcode_text_core(
                     }
                 }
                 cur_layer_wipes = 0;
+                if pending_retract {
+                    total_retraction_count += 1;
+                    if !cur_retract_wiped {
+                        unwiped_retraction_count += 1;
+                    }
+                    pending_retract = false;
+                    cur_retract_wiped = false;
+                }
+                if layer_count >= 2 {
+                    if cur_layer_crawl_dwell_s > max_single_layer_crawl_dwell_s {
+                        max_single_layer_crawl_dwell_s = cur_layer_crawl_dwell_s;
+                        worst_crawl_dwell_layer = layer_count;
+                        worst_crawl_dwell_z_mm = cur_z_height.unwrap_or(zc);
+                    }
+                    if in_chained_travel {
+                        if chained_travel_mm > max_chained_travel_mm {
+                            max_chained_travel_mm = chained_travel_mm;
+                        }
+                        if chained_travel_mm > 40.0 + 1e-6 {
+                            chained_travel_gt_40mm_count += 1;
+                        }
+                        let straight_mm = (x - travel_start_x).hypot(y - travel_start_y);
+                        if travel_hops >= 2
+                            && chained_travel_mm > 80.0 + 1e-6
+                            && (straight_mm <= 1.0 || chained_travel_mm > 1.35 * straight_mm)
+                        {
+                            if chained_travel_mm > max_chained_detour_mm {
+                                max_chained_detour_mm = chained_travel_mm;
+                            }
+                            chained_detour_gt_80mm_count += 1;
+                        }
+                        in_chained_travel = false;
+                        chained_travel_mm = 0.0;
+                        travel_hops = 0;
+                    }
+                }
+                cur_layer_crawl_dwell_s = 0.0;
                 cur_layer_iw_spds_by_obj.clear();
                 cur_layer_outer_qs_steady.clear();
                 cur_layer_outer_qs_all.clear();
@@ -593,6 +682,13 @@ pub fn analyze_gcode_text_core(
             } else if in_body && line.starts_with("; WIPE_START") {
                 wipe_block_count += 1;
                 cur_layer_wipes += 1;
+                in_wipe_block = true;
+                wipe_xy_accum_mm = 0.0;
+            } else if in_body && line.starts_with("; WIPE_END") {
+                if wipe_xy_accum_mm >= 0.4 - 1e-6 {
+                    cur_retract_wiped = true;
+                }
+                in_wipe_block = false;
             } else if in_body && line.starts_with("; LINE_WIDTH:") {
                 if let Some(lw) = parse_f64_trim(&line["; LINE_WIDTH:".len()..])
                     && lw > 0.0
@@ -763,6 +859,23 @@ pub fn analyze_gcode_text_core(
             if has_e && de < -0.05 {
                 retracted = true;
                 top_surface_prev_end_tan = None;
+                let ds_ret_xy = (nx - x).hypot(ny - y);
+                if in_wipe_block && ds_ret_xy > 1e-6 {
+                    wipe_xy_accum_mm += ds_ret_xy;
+                    if wipe_xy_accum_mm >= 0.4 - 1e-6 {
+                        cur_retract_wiped = true;
+                    }
+                } else if ds_ret_xy >= 0.4 - 1e-6 {
+                    cur_retract_wiped = true;
+                }
+                if layer_count >= 2 && cur_feat != "Custom" && de < -0.3 && !pending_retract {
+                    pending_retract = true;
+                    in_chained_travel = true;
+                    chained_travel_mm = 0.0;
+                    travel_hops = 0;
+                    travel_start_x = x;
+                    travel_start_y = y;
+                }
             }
             if has_e && de > 1e-6 && !in_config_block {
                 if past_last_end_macro {
@@ -813,6 +926,37 @@ pub fn analyze_gcode_text_core(
             }
             if has_e && de > 0.0 && cur_feat != "Custom" {
                 retracted = false;
+                if de > 0.01 {
+                    if pending_retract {
+                        total_retraction_count += 1;
+                        if !cur_retract_wiped {
+                            unwiped_retraction_count += 1;
+                        }
+                        pending_retract = false;
+                    }
+                    cur_retract_wiped = false;
+                    if in_chained_travel {
+                        if chained_travel_mm > max_chained_travel_mm {
+                            max_chained_travel_mm = chained_travel_mm;
+                        }
+                        if chained_travel_mm > 40.0 + 1e-6 {
+                            chained_travel_gt_40mm_count += 1;
+                        }
+                        let straight_mm = (x - travel_start_x).hypot(y - travel_start_y);
+                        if travel_hops >= 2
+                            && chained_travel_mm > 80.0 + 1e-6
+                            && (straight_mm <= 1.0 || chained_travel_mm > 1.35 * straight_mm)
+                        {
+                            if chained_travel_mm > max_chained_detour_mm {
+                                max_chained_detour_mm = chained_travel_mm;
+                            }
+                            chained_detour_gt_80mm_count += 1;
+                        }
+                        in_chained_travel = false;
+                        chained_travel_mm = 0.0;
+                        travel_hops = 0;
+                    }
+                }
                 let ds = if g_byte == b'0' || g_byte == b'1' {
                     (nx - x).hypot(ny - y)
                 } else {
@@ -932,6 +1076,39 @@ pub fn analyze_gcode_text_core(
                 }
                 if ds > 1e-5 && layer_count >= 2 {
                     total_extrusion_len_mm += ds;
+                    if !is_bridge_feat(cur_feat)
+                        && matches!(
+                            cur_feat,
+                            "Internal solid infill" | "Top surface" | "Bottom surface"
+                        )
+                    {
+                        let zk = (cur_z_height.unwrap_or(zc) * 100.0).round() as i32;
+                        *layer_seal_len_by_z.entry(zk).or_insert(0.0) += ds;
+                    }
+                    if !is_bridge_feat(cur_feat)
+                        && f_mm_min > 0.0
+                        && (f_mm_min / 60.0) <= 15.0 + 1e-6
+                    {
+                        cur_layer_crawl_dwell_s += ds / (f_mm_min / 60.0);
+                    }
+                    if !is_bridge_feat(cur_feat)
+                        && !cur_obj_id.is_empty()
+                        && let Some(zh) = cur_z_height
+                    {
+                        let last_nb_z = obj_last_non_brg_z.get(cur_obj_id).copied();
+                        if last_nb_z.is_none_or(|pz| zh > pz + 0.015) {
+                            if let Some(pz) = last_nb_z {
+                                let dz_nb = zh - pz;
+                                if (0.04..=0.32).contains(&dz_nb) {
+                                    obj_layer_h_seq
+                                        .entry(cur_obj_id.to_string())
+                                        .or_default()
+                                        .push((zh, round_ndigits(dz_nb, 1000.0)));
+                                }
+                            }
+                            obj_last_non_brg_z.insert(cur_obj_id.to_string(), zh);
+                        }
+                    }
                     if cur_feat == "Inner wall" && has_z_tok && (nz - zc).abs() > 1e-6 {
                         inner_wall_scarf_len_mm += ds;
                     }
@@ -1191,6 +1368,16 @@ pub fn analyze_gcode_text_core(
                 && cur_feat != "Custom"
             {
                 let ds_xy = (nx - x).hypot(ny - y);
+                if in_wipe_block && ds_xy > 1e-6 {
+                    wipe_xy_accum_mm += ds_xy;
+                    if wipe_xy_accum_mm >= 0.4 - 1e-6 {
+                        cur_retract_wiped = true;
+                    }
+                }
+                if in_chained_travel && !in_wipe_block && ds_xy > 1e-6 && layer_count >= 2 {
+                    chained_travel_mm += ds_xy;
+                    travel_hops += 1;
+                }
                 if ds_xy >= 0.05 && !(has_e && de < 0.0) {
                     ow_z_up_len = 0.0;
                     ow_z_eq_tail_len = 0.0;
@@ -1214,10 +1401,47 @@ pub fn analyze_gcode_text_core(
 
         if code == "G10" || code.starts_with("G10 ") {
             retracted = true;
+            if layer_count >= 2 && cur_feat != "Custom" && !pending_retract {
+                pending_retract = true;
+                in_chained_travel = true;
+                chained_travel_mm = 0.0;
+                travel_hops = 0;
+                travel_start_x = x;
+                travel_start_y = y;
+            }
             continue;
         }
         if code == "G11" || code.starts_with("G11 ") {
             retracted = false;
+            if pending_retract {
+                total_retraction_count += 1;
+                if !cur_retract_wiped {
+                    unwiped_retraction_count += 1;
+                }
+                pending_retract = false;
+            }
+            cur_retract_wiped = false;
+            if in_chained_travel {
+                if chained_travel_mm > max_chained_travel_mm {
+                    max_chained_travel_mm = chained_travel_mm;
+                }
+                if chained_travel_mm > 40.0 + 1e-6 {
+                    chained_travel_gt_40mm_count += 1;
+                }
+                let straight_mm = (x - travel_start_x).hypot(y - travel_start_y);
+                if travel_hops >= 2
+                    && chained_travel_mm > 80.0 + 1e-6
+                    && (straight_mm <= 1.0 || chained_travel_mm > 1.35 * straight_mm)
+                {
+                    if chained_travel_mm > max_chained_detour_mm {
+                        max_chained_detour_mm = chained_travel_mm;
+                    }
+                    chained_detour_gt_80mm_count += 1;
+                }
+                in_chained_travel = false;
+                chained_travel_mm = 0.0;
+                travel_hops = 0;
+            }
             continue;
         }
         if code == "M83" {
@@ -1469,7 +1693,36 @@ pub fn analyze_gcode_text_core(
     if cur_layer_fan_changes > max_fan_changes_single_layer {
         max_fan_changes_single_layer = cur_layer_fan_changes;
     }
+    if pending_retract {
+        total_retraction_count += 1;
+        if !cur_retract_wiped {
+            unwiped_retraction_count += 1;
+        }
+    }
     if layer_count >= 2 {
+        if cur_layer_crawl_dwell_s > max_single_layer_crawl_dwell_s {
+            max_single_layer_crawl_dwell_s = cur_layer_crawl_dwell_s;
+            worst_crawl_dwell_layer = layer_count;
+            worst_crawl_dwell_z_mm = cur_z_height.unwrap_or(zc);
+        }
+        if in_chained_travel {
+            if chained_travel_mm > max_chained_travel_mm {
+                max_chained_travel_mm = chained_travel_mm;
+            }
+            if chained_travel_mm > 40.0 + 1e-6 {
+                chained_travel_gt_40mm_count += 1;
+            }
+            let straight_mm = (x - travel_start_x).hypot(y - travel_start_y);
+            if travel_hops >= 2
+                && chained_travel_mm > 80.0 + 1e-6
+                && (straight_mm <= 1.0 || chained_travel_mm > 1.35 * straight_mm)
+            {
+                if chained_travel_mm > max_chained_detour_mm {
+                    max_chained_detour_mm = chained_travel_mm;
+                }
+                chained_detour_gt_80mm_count += 1;
+            }
+        }
         if cur_layer_outer_qs_steady.len() >= 2 {
             layer_outer_q_medians.push(weighted_quantile(&mut cur_layer_outer_qs_steady, 0.5));
         } else if cur_layer_outer_qs_all.len() >= 2 {
@@ -1733,6 +1986,11 @@ pub fn analyze_gcode_text_core(
                 } else {
                     (0.0, 0.0)
                 };
+                let nxt_zk = (nxt.z_mm * 100.0).round() as i32;
+                let plate_layer_seal_len_mm = [nxt_zk - 1, nxt_zk, nxt_zk + 1]
+                    .into_iter()
+                    .filter_map(|k| layer_seal_len_by_z.get(&k).copied())
+                    .fold(0.0_f64, f64::max);
                 post_layers.push(BridgePostLayerEvent {
                     offset: off,
                     z_mm: round_ndigits(nxt.z_mm, 1000.0),
@@ -1746,6 +2004,7 @@ pub fn analyze_gcode_text_core(
                     internal_solid_mean_line_width_mm: round_ndigits(solid_mean_w, 1000.0),
                     internal_solid_p90_line_width_mm: round_ndigits(solid_p90_w, 1000.0),
                     has_top_surface: has_top,
+                    plate_layer_seal_len_mm: round_ndigits(plate_layer_seal_len_mm, 100.0),
                 });
             }
 
@@ -1878,6 +2137,54 @@ pub fn analyze_gcode_text_core(
 
     let feat_e_sorted: BTreeMap<String, f64> = feat_e.into_iter().collect();
 
+    let unwiped_retraction_pct = if total_retraction_count > 0 {
+        round_ndigits(
+            100.0 * (unwiped_retraction_count as f64) / (total_retraction_count as f64),
+            100.0,
+        )
+    } else {
+        0.0
+    };
+    let mut vlh_churn_window_z_start = 0.0_f64;
+    let mut vlh_churn_window_z_end = 0.0_f64;
+    let mut vlh_churn_switches = 0usize;
+    let mut vlh_churn_reversals = 0usize;
+    for seq in obj_layer_h_seq.values() {
+        if seq.len() < 7 {
+            continue;
+        }
+        for i in 0..seq.len() {
+            let z0 = seq[i].0;
+            let mut switches = 0usize;
+            let mut rev = 0usize;
+            let mut last_dir: i32 = 0;
+            let mut prev_hw = seq[i].1;
+            let mut z_end = z0;
+            for &(zj, hj) in seq.iter().skip(i + 1) {
+                if zj - z0 > 5.0 + 1e-6 {
+                    break;
+                }
+                let dh = hj - prev_hw;
+                if dh.abs() >= 0.008 {
+                    switches += 1;
+                    let dir = if dh > 0.0 { 1 } else { -1 };
+                    if last_dir != 0 && dir != last_dir {
+                        rev += 1;
+                    }
+                    last_dir = dir;
+                    prev_hw = hj;
+                    z_end = zj;
+                }
+            }
+            if switches >= 6 && rev >= 2 && switches > vlh_churn_switches {
+                vlh_churn_switches = switches;
+                vlh_churn_reversals = rev;
+                vlh_churn_window_z_start = round_ndigits(z0, 100.0);
+                vlh_churn_window_z_end = round_ndigits(z_end, 100.0);
+            }
+        }
+    }
+
     RawGcodeTextMetrics {
         filament_diameter_mm,
         layer_count,
@@ -1951,5 +2258,19 @@ pub fn analyze_gcode_text_core(
         inner_wall_shear_p95_s_inv,
         max_inner_wall_shear_s_inv: round_ndigits(max_inner_wall_shear_s_inv, 10.0),
         max_iw_speed_jump_mm_s: round_ndigits(max_iw_speed_jump_mm_s, 100.0),
+        total_retraction_count,
+        unwiped_retraction_count,
+        unwiped_retraction_pct,
+        max_chained_travel_mm: round_ndigits(max_chained_travel_mm, 100.0),
+        chained_travel_gt_40mm_count,
+        max_chained_detour_mm: round_ndigits(max_chained_detour_mm, 100.0),
+        chained_detour_gt_80mm_count,
+        max_single_layer_crawl_dwell_s: round_ndigits(max_single_layer_crawl_dwell_s, 100.0),
+        worst_crawl_dwell_layer,
+        worst_crawl_dwell_z_mm: round_ndigits(worst_crawl_dwell_z_mm, 1000.0),
+        vlh_churn_window_z_start,
+        vlh_churn_window_z_end,
+        vlh_churn_switches,
+        vlh_churn_reversals,
     }
 }

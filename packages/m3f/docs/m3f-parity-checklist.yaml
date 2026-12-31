@@ -593,6 +593,44 @@ cross_platform_and_clis_contracts:
     name: solidware switchover to m3f CLI + AGENTS.md/repo_policy/docs/skills + SW-P0-01 fix + full reaudit & pytest 100% pass
     status: verified
 
+pf_20261229_polymaker_petg_gates:
+  incident_id: PF-20261229-114521CF
+  added_at: '2026-12-29'
+  gates:
+    - id: DRY-PROV-01
+      stage: readiness/preflight
+      summary: Conservative 23C/60%RH hygro window for older_batch & unknown spools with drying_hours < 18h or provisional note
+    - id: CAL-CONSIST-01
+      stage: readiness/preflight
+      summary: Anti-dirty-ledger contradiction check + 3MF vs ledger Flow/PA consistency + unverified production flow ceiling <= 0.96
+    - id: PA-02
+      stage: stage1
+      summary: Explicit matching M900 K<val> in filament_start_gcode (and dual carrier) whenever enable_pressure_advance=1
+    - id: AST-09
+      stage: stage1
+      summary: High-stickiness explicit filament_deretraction_speed <= retraction_speed (forbid nil) and neat-polymer wipe/rbw[75..85%]/retract>=1.0mm
+    - id: AST-10
+      stage: stage2
+      summary: Unwiped micro-island retraction explosion gate (>300/obj and >25%)
+    - id: AST-11
+      stage: stage2
+      summary: Chained travel detour explosion gate (max >80mm and >40mm count >50)
+    - id: SCARF-STICKY-02
+      stage: stage1
+      summary: Non-CF high-stickiness scarf start height clearance >= 24 um across full inheritance chain (paired with SC-11 <= 12%)
+    - id: SC-14
+      stage: stage2
+      summary: Mid-scarf speed jump (>1.8x) or fan step (>=30%) shock gate (>=3 layers)
+    - id: VLH-CHURN-01
+      stage: stage1+stage2
+      summary: Non-monotonic high-frequency layer-height oscillation (>=6 switches, >=2 reversals within 5 mm Z window)
+    - id: BRG-DWELL-02
+      stage: stage2
+      summary: Single-layer <=15 mm/s crawl dwell limit (>180s neat / >240s CF) paired with BRG-DWELL-01 bypass fix
+    - id: CHD-04/05-RADIUS
+      stage: stage2
+      summary: Overhang concave internal hole/thread recognition radius expanded from 15 mm to 60 mm (dr_act > 0.025 mm)
+
 performance_benchmark_macos_arm64:
   measured_at: '2026-12-22'
   bit_exact_mismatches_16_files: 0

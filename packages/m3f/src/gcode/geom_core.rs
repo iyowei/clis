@@ -546,6 +546,12 @@ pub struct GcodeGeometryReport {
     pub scarf_slope_angle_median_deg: f64,
     pub scarf_slope_angle_p90_deg: f64,
     pub scarf_slope_worst_samples: Vec<ScarfSlopeSample>,
+    #[serde(default)]
+    pub scarf_mid_shock_count: usize,
+    #[serde(default)]
+    pub scarf_mid_severe_shock_count: usize,
+    #[serde(default)]
+    pub scarf_mid_shock_samples: Vec<(usize, f64, f64, f64, f64, f64)>,
 }
 
 #[allow(unused_assignments)]
@@ -636,6 +642,7 @@ pub fn analyze_gcode_geometry(
     let mut pseudo_corner_tuck_loops: usize = 0;
     let mut outer_scarf_step_lens: Vec<f64> = Vec::new();
     let mut outer_scarf_straight_step_lens: Vec<f64> = Vec::new();
+    let mut cur_ow_straight_step_lens: Vec<f64> = Vec::new();
     let mut entire_loop_candidates: Vec<(usize, f64, f64, f64, String)> = Vec::new();
     let mut layers_with_bridge_or_overhang: FxHashSet<(usize, String)> = FxHashSet::default();
     let mut scarf_slope_records: Vec<ScarfSlopeSample> = Vec::new();
@@ -660,6 +667,16 @@ pub fn analyze_gcode_geometry(
     let mut cur_ow_wipe = false;
     let mut cur_ow_active = false;
     let mut cur_ow_pts: Vec<(f64, f64)> = Vec::with_capacity(128);
+    let mut cur_fan_p1_pct: Option<f64> = None;
+    let mut pending_fan_p1_pct: Option<f64> = None;
+    let mut cur_ow_scarf_v_min = f64::INFINITY;
+    let mut cur_ow_scarf_v_max = 0.0_f64;
+    let mut cur_ow_scarf_fan_min = f64::INFINITY;
+    let mut cur_ow_scarf_fan_max = 0.0_f64;
+    let mut cur_ow_scarf_fan_seen = false;
+    let mut scarf_mid_shock_count: usize = 0;
+    let mut scarf_mid_severe_shock_count: usize = 0;
+    let mut scarf_mid_shock_samples: Vec<(usize, f64, f64, f64, f64, f64)> = Vec::new();
 
     type DirectSupportEntry = (f64, FxHashSet<i64>, FxHashSet<i64>);
     let mut cur_layer_ow_loops: FxHashMap<String, Vec<OwLoopHoleCandidate>> = FxHashMap::default();
@@ -890,6 +907,42 @@ pub fn analyze_gcode_geometry(
                 } else {
                     (cur_ow_len - cur_ow_z_tail_len).max(0.0)
                 };
+                if cur_ow_layer >= 2 && cur_ow_z_up_steps >= pol.scarf_min_z_ramp_steps {
+                    let v_shock = cur_ow_scarf_v_min.is_finite()
+                        && cur_ow_scarf_v_min > 1.0
+                        && (cur_ow_scarf_v_max / cur_ow_scarf_v_min) > 1.80 + 1e-6;
+                    let f_shock = cur_ow_scarf_fan_seen
+                        && (cur_ow_scarf_fan_max - cur_ow_scarf_fan_min) >= 30.0 - 1e-6;
+                    if v_shock || f_shock {
+                        scarf_mid_shock_count += 1;
+                        if v_shock && cur_ow_scarf_v_max >= 55.0 - 1e-6 && cur_ow_lh >= 0.18 - 1e-4
+                        {
+                            scarf_mid_severe_shock_count += 1;
+                        }
+                        if scarf_mid_shock_samples.len() < 16 {
+                            scarf_mid_shock_samples.push((
+                                cur_ow_layer,
+                                round_ndigits(cur_ow_z, 1000.0),
+                                if cur_ow_scarf_v_min.is_finite() {
+                                    round_ndigits(cur_ow_scarf_v_min, 100.0)
+                                } else {
+                                    0.0
+                                },
+                                round_ndigits(cur_ow_scarf_v_max, 100.0),
+                                if cur_ow_scarf_fan_seen {
+                                    round_ndigits(cur_ow_scarf_fan_min, 10.0)
+                                } else {
+                                    0.0
+                                },
+                                if cur_ow_scarf_fan_seen {
+                                    round_ndigits(cur_ow_scarf_fan_max, 10.0)
+                                } else {
+                                    0.0
+                                },
+                            ));
+                        }
+                    }
+                }
                 if cur_ow_layer >= 2
                     && cur_ow_lh > 1e-4
                     && cur_ow_z_up_steps >= pol.scarf_min_z_ramp_steps
@@ -906,6 +959,13 @@ pub fn analyze_gcode_geometry(
                         round_ndigits(cur_ow_z_up_len, 1000.0),
                         round_ndigits(theta_deg, 1000.0),
                     ));
+                }
+                if cur_ow_len >= pol.scarf_slope_min_perimeter_mm - 1e-6
+                    && !cur_ow_straight_step_lens.is_empty()
+                {
+                    outer_scarf_straight_step_lens.extend(cur_ow_straight_step_lens.drain(..));
+                } else {
+                    cur_ow_straight_step_lens.clear();
                 }
             }
             cur_ow_active = false;
@@ -924,6 +984,11 @@ pub fn analyze_gcode_geometry(
             cur_ow_z_tail_len = 0.0;
             cur_ow_wipe = false;
             cur_ow_pts.clear();
+            cur_ow_scarf_v_min = f64::INFINITY;
+            cur_ow_scarf_v_max = 0.0;
+            cur_ow_scarf_fan_min = f64::INFINITY;
+            cur_ow_scarf_fan_max = 0.0;
+            cur_ow_scarf_fan_seen = false;
         };
     }
 
@@ -994,10 +1059,13 @@ pub fn analyze_gcode_geometry(
                             let circularity =
                                 4.0 * PI * li.area_abs / (li.perimeter * li.perimeter).max(1e-9);
                             if li.r_eq >= 1.0 - 1e-6
-                                && li.r_eq <= 15.0 + 1e-6
+                                && li.r_eq <= 60.0 + 1e-6
                                 && circularity >= 0.45
                             {
                                 let mut delta_r_actual = 0.0_f64;
+                                let mut had_support_ref = false;
+                                let mut unsupported_pts = 0usize;
+                                let mut support_n_pts = 0usize;
                                 if layer_count >= 2 {
                                     let mut directly_supported = false;
                                     if let Some((sup_z, prev_walls, prev_decks)) =
@@ -1058,10 +1126,13 @@ pub fn analyze_gcode_geometry(
                                                     hit_pts += 1;
                                                 }
                                             }
-                                            if n_pts > 0
-                                                && (hit_pts as f64) / (n_pts as f64) >= 0.85
-                                            {
-                                                directly_supported = true;
+                                            if n_pts > 0 {
+                                                had_support_ref = true;
+                                                support_n_pts = n_pts;
+                                                unsupported_pts = n_pts.saturating_sub(hit_pts);
+                                                if (hit_pts as f64) / (n_pts as f64) >= 0.85 {
+                                                    directly_supported = true;
+                                                }
                                             }
                                         }
                                     }
@@ -1097,23 +1168,51 @@ pub fn analyze_gcode_geometry(
                                 let is_ov = cur_layer_overhang_pts.iter().any(|&(ox, oy)| {
                                     (ox - li.cx).hypot(oy - li.cy) <= li.r_eq + 1.0
                                 });
+                                let is_ov_near_ring =
+                                    cur_layer_overhang_pts.iter().any(|&(ox, oy)| {
+                                        ((ox - li.cx).hypot(oy - li.cy) - li.r_eq).abs() <= 2.5
+                                    });
+                                let is_helical_unsupported = layer_count >= 2
+                                    && li.r_eq > 15.0 + 1e-6
+                                    && had_support_ref
+                                    && support_n_pts > 0
+                                    && unsupported_pts * 100 >= support_n_pts * 15;
                                 let oid_out = if oid_k == "__default__" {
                                     String::new()
                                 } else {
                                     oid_k.clone()
                                 };
-                                concave_hole_records.push((
-                                    layer_count,
-                                    round_ndigits(li.z_mm, 1000.0),
-                                    round_ndigits(li.layer_h_mm, 1000.0),
-                                    oid_out,
-                                    round_ndigits(li.cx, 1000.0),
-                                    round_ndigits(li.cy, 1000.0),
-                                    round_ndigits(li.r_eq, 1000.0),
-                                    round_ndigits(li.speed_mm_s, 100.0),
-                                    round_ndigits(delta_r_actual, 10000.0),
-                                    is_ov,
-                                ));
+                                let eff_dr_actual = if delta_r_actual <= 1e-6
+                                    && layer_count >= 2
+                                    && li.r_eq > 15.0 + 1e-6
+                                    && (is_ov_near_ring || is_helical_unsupported)
+                                {
+                                    // Helical internal threads maintain nearly constant equivalent radius
+                                    // across Z while shifting crest/root radially into overhang; use
+                                    // conservative overhang step (~48° from horizontal).
+                                    (li.layer_h_mm * 0.90).max(0.08)
+                                } else {
+                                    delta_r_actual
+                                };
+                                if li.r_eq <= 15.0 + 1e-6
+                                    || delta_r_actual > 0.025 + 1e-6
+                                    || (li.r_eq > 15.0 + 1e-6
+                                        && layer_count >= 2
+                                        && (is_ov_near_ring || is_helical_unsupported))
+                                {
+                                    concave_hole_records.push((
+                                        layer_count,
+                                        round_ndigits(li.z_mm, 1000.0),
+                                        round_ndigits(li.layer_h_mm, 1000.0),
+                                        oid_out,
+                                        round_ndigits(li.cx, 1000.0),
+                                        round_ndigits(li.cy, 1000.0),
+                                        round_ndigits(li.r_eq, 1000.0),
+                                        round_ndigits(li.speed_mm_s, 100.0),
+                                        round_ndigits(eff_dr_actual, 10000.0),
+                                        is_ov,
+                                    ));
+                                }
                                 next_prev_holes.push((li.cx, li.cy, li.r_eq, li.z_mm));
                             }
                         }
@@ -1252,6 +1351,9 @@ pub fn analyze_gcode_geometry(
                 continue;
             }
             let g_byte = cb[1];
+            if let Some(pf) = pending_fan_p1_pct.take() {
+                cur_fan_p1_pct = Some(pf);
+            }
             let mut nx = x;
             let mut ny = y;
             let mut nz = zc;
@@ -1345,10 +1447,16 @@ pub fn analyze_gcode_geometry(
                         cur_ow_prev_ramp_dir = None;
                         cur_ow_straight_acc_len = 0.0;
                         cur_ow_straight_acc_dz = 0.0;
+                        cur_ow_straight_step_lens.clear();
                         cur_ow_z_tail_len = 0.0;
                         cur_ow_wipe = false;
                         cur_ow_pts.clear();
                         cur_ow_pts.push((x, y));
+                        cur_ow_scarf_v_min = f64::INFINITY;
+                        cur_ow_scarf_v_max = 0.0;
+                        cur_ow_scarf_fan_min = f64::INFINITY;
+                        cur_ow_scarf_fan_max = 0.0;
+                        cur_ow_scarf_fan_seen = false;
                     }
                     cur_ow_len += ds;
                     if f_mm_min > 0.0 {
@@ -1368,6 +1476,24 @@ pub fn analyze_gcode_geometry(
                             cur_ow_z_up_dz += dz;
                             cur_ow_z_up_steps += 1;
                             cur_ow_z_up_dz_acc += dz;
+                            if f_mm_min > 60.0 {
+                                let v_sc = f_mm_min / 60.0;
+                                if v_sc < cur_ow_scarf_v_min {
+                                    cur_ow_scarf_v_min = v_sc;
+                                }
+                                if v_sc > cur_ow_scarf_v_max {
+                                    cur_ow_scarf_v_max = v_sc;
+                                }
+                            }
+                            if let Some(fp) = cur_fan_p1_pct {
+                                if fp < cur_ow_scarf_fan_min {
+                                    cur_ow_scarf_fan_min = fp;
+                                }
+                                if fp > cur_ow_scarf_fan_max {
+                                    cur_ow_scarf_fan_max = fp;
+                                }
+                                cur_ow_scarf_fan_seen = true;
+                            }
                             // Coalesce sub-3.5um mesh-fillet vertex splits inside a single scarf step
                             // without merging genuine 15-20 step ramps (Δz >= 5.1-11.3um).
                             if cur_ow_z_up_dz_acc >= 0.0035 {
@@ -1385,8 +1511,11 @@ pub fn analyze_gcode_geometry(
                                         cur_ow_straight_acc_len += ds_xy;
                                         cur_ow_straight_acc_dz += dz;
                                         if cur_ow_straight_acc_dz >= 0.0035 {
-                                            outer_scarf_straight_step_lens
-                                                .push(cur_ow_straight_acc_len);
+                                            // Buffer per loop so tiny closed cells (P < scarf_slope_min_perimeter_mm,
+                                            // e.g. 15.85 mm honeycomb holes / Ø3.5 mm peg bores where Bambu Studio 02.09
+                                            // ignores seam_slope_steps=8..15 and emits fixed 24-step ramps) do not
+                                            // pollute large-wall step density checks.
+                                            cur_ow_straight_step_lens.push(cur_ow_straight_acc_len);
                                             cur_ow_straight_acc_len = 0.0;
                                             cur_ow_straight_acc_dz = 0.0;
                                         }
@@ -1426,6 +1555,9 @@ pub fn analyze_gcode_geometry(
                     if expect_outer_seam {
                         let mut hit_zone: Option<String> = None;
                         for zspec in &pol.seam_forbidden_zones {
+                            if zspec.plate_id.is_some_and(|pid| pid != plate_id) {
+                                continue;
+                            }
                             if zspec.contains(x, y, z_eff) {
                                 hit_zone = Some(zspec.name.clone());
                                 break;
@@ -1775,6 +1907,42 @@ pub fn analyze_gcode_geometry(
                 {
                     e_abs = ev;
                 }
+            }
+            continue;
+        }
+        if code.starts_with("M106") {
+            let mut p_idx: i64 = 1;
+            let mut s_val: Option<f64> = None;
+            for tok in code.split_ascii_whitespace().skip(1) {
+                if let Some(rest) = tok.strip_prefix('P') {
+                    if let Some(pv) = parse_f64_trim(rest) {
+                        p_idx = round_ties_even(pv) as i64;
+                    }
+                } else if let Some(rest) = tok.strip_prefix('S') {
+                    s_val = parse_f64_trim(rest);
+                }
+            }
+            if p_idx == 1
+                && let Some(sv) = s_val
+            {
+                let pct = (sv / 2.55).clamp(0.0, 100.0);
+                // Buffer consecutive zero-motion M106 P1 commands so Bambu Studio's
+                // back-to-back normal/overhang emit pairs collapse to the effective fan PWM.
+                pending_fan_p1_pct = Some(pct);
+            }
+            continue;
+        }
+        if code.starts_with("M107") {
+            let mut p_idx: i64 = 1;
+            for tok in code.split_ascii_whitespace().skip(1) {
+                if let Some(rest) = tok.strip_prefix('P')
+                    && let Some(pv) = parse_f64_trim(rest)
+                {
+                    p_idx = round_ties_even(pv) as i64;
+                }
+            }
+            if p_idx == 1 {
+                pending_fan_p1_pct = Some(0.0);
             }
             continue;
         }
@@ -2224,5 +2392,8 @@ pub fn analyze_gcode_geometry(
         scarf_slope_angle_median_deg,
         scarf_slope_angle_p90_deg,
         scarf_slope_worst_samples: scarf_slope_records,
+        scarf_mid_shock_count,
+        scarf_mid_severe_shock_count,
+        scarf_mid_shock_samples,
     }
 }

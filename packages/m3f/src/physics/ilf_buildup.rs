@@ -977,9 +977,9 @@ pub fn solve_anti_stringing_budget(material_id: &str) -> Result<AntiStringingBud
         ),
         "polymaker_petg" => (
             (225.0, 245.0),
-            237.0,
+            233.0,
             (0.6, 1.5),
-            0.8,
+            1.2,
             (30.0, 60.0),
             40.0,
             25.0,
@@ -1186,16 +1186,16 @@ fn seam_material_row(mkey: &str) -> Result<SeamMatRow, String> {
             gap_calibration_status: "closed_form_physics_pending_20mm_reprint",
         },
         "polymaker_petg" => SeamMatRow {
-            gap_range_pct: (10, 20),
-            start_height_range_pct: (5, 12),
+            gap_range_pct: (8, 18),
+            start_height_range_pct: (12, 20),
             length_mm: 20.0,
             default_flow_ratio: 0.9975,
             wipe_distance_mm: 1.5,
             wipe_range_mm: (1.0, 2.0),
-            retract_before_wipe_pct: 70,
+            retract_before_wipe_pct: 80,
             is_cf: false,
             default_flow_verified: true,
-            gap_calibration_status: "closed_form_physics_benchmark",
+            gap_calibration_status: "user_calibrated_2026_12_19_237c",
         },
         "PLA" => SeamMatRow {
             gap_range_pct: (8, 18),
@@ -1383,7 +1383,7 @@ pub fn derive_scarf_physics_closed_form(
     } else {
         SCARF_START_HEIGHT_BASE_RIGID
     };
-    let h_start_raw = if is_cf {
+    let h_start_raw = if is_cf || mkey == "polymaker_petg" {
         h_base.max((VLH_SCARF_MIN_CLEARANCE_CF_UM * 1.25 / 1000.0) / h_nom)
     } else {
         h_base
@@ -1435,7 +1435,7 @@ pub fn derive_scarf_physics_closed_form(
     let gap_raw = k_weld * f_flow * (eps_cap + eps_sw_lat + eps_plow);
     let gap_9p9 = k_weld * f_flow * (eps_cap + eps_sw_lat + eps_plow_9p9);
     let (g_lo, g_hi) = row.gap_range_pct;
-    let gap_cap_cf = if mkey == "bambu_petg_cf" && f_flow <= 0.985 {
+    let gap_cap_cf = if mkey == "bambu_petg_cf" || mkey == "polymaker_petg" {
         g_hi.min(10)
     } else {
         g_hi

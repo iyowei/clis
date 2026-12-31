@@ -1147,6 +1147,88 @@ pub fn solve_vlh_adaptive_for_mesh(
         segs = clean;
     }
 
+    // Anti-oscillation stabilization (VLH-CHURN-01): inside any 5.0 mm Z window with >= 6
+    // switches and >= 2 direction reversals, flatten unlocked interior local peaks (to preserve
+    // finer resolution without introducing > quantum step jumps), falling back to shallow valleys.
+    for _ in 0..16 {
+        let mut bad_span: Option<(usize, usize)> = None;
+        for i in 0..segs.len() {
+            let z_start = segs[i].z0;
+            let mut switches = 0usize;
+            let mut rev = 0usize;
+            let mut last_dir: i32 = 0;
+            let mut prev_h_w = segs[i].h;
+            let mut end_j = i;
+            for (j, sj) in segs.iter().enumerate().skip(i + 1) {
+                if sj.z0 - z_start > 5.0 + 1e-6 {
+                    break;
+                }
+                let dh = sj.h - prev_h_w;
+                if dh.abs() >= 0.008 {
+                    switches += 1;
+                    let dir = if dh > 0.0 { 1 } else { -1 };
+                    if last_dir != 0 && dir != last_dir {
+                        rev += 1;
+                    }
+                    last_dir = dir;
+                    prev_h_w = sj.h;
+                    end_j = j;
+                }
+            }
+            if switches >= 6 && rev >= 2 {
+                bad_span = Some((i, end_j));
+                break;
+            }
+        }
+        let Some((lo_i, hi_i)) = bad_span else {
+            break;
+        };
+        let mut changed = false;
+        let lo_k = lo_i.max(1);
+        let hi_k = hi_i.min(segs.len().saturating_sub(2));
+        for k in lo_k..=hi_k {
+            if !segs[k].locked {
+                let lh = segs[k - 1].h;
+                let rh = segs[k + 1].h;
+                let nb_hi = lh.max(rh);
+                if segs[k].h > nb_hi + 0.004 {
+                    segs[k].h = nb_hi;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if !changed {
+            for k in lo_k..=hi_k {
+                if !segs[k].locked {
+                    let lh = segs[k - 1].h;
+                    let rh = segs[k + 1].h;
+                    let nb_lo = lh.min(rh);
+                    if segs[k].h < nb_lo - 0.004 {
+                        segs[k].h = nb_lo;
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+        let mut merged: Vec<QSeg> = Vec::with_capacity(segs.len());
+        for s in segs {
+            if let Some(last) = merged.last_mut()
+                && (last.h - s.h).abs() <= 0.003
+                && last.locked == s.locked
+            {
+                last.z1 = s.z1;
+            } else {
+                merged.push(s);
+            }
+        }
+        segs = merged;
+    }
+
     // Build continuous profile knots (used when emit_mode == HybridProfilePlusEnvelopeLcr)
     let mut profile_knots: Vec<(f64, f64)> = Vec::new();
     let knot_stride = 4usize; // every 1.0 mm
@@ -1340,8 +1422,13 @@ pub fn solve_vlh_adaptive_for_mesh(
             let (inner_on, st_str) = calc_vlh_scarf_clearance_override(p.material_id, h, d_noz)
                 .ok()
                 .flatten()
-                .unwrap_or((false, if is_cf { "15%".into() } else { "8%".into() }));
-            let pct = st_str.trim_end_matches('%').parse::<i32>().unwrap_or(15);
+                .unwrap_or((false, "15%".into()));
+            let min_pct_sticky = ((24.0 / (h * 10.0)).ceil() as i32).clamp(15, 40);
+            let pct = st_str
+                .trim_end_matches('%')
+                .parse::<i32>()
+                .unwrap_or(15)
+                .max(min_pct_sticky);
             let (st, dz_s) = calc_cf_safe_scarf_steps_with_length(
                 h,
                 pct,

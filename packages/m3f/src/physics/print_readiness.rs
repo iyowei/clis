@@ -204,21 +204,50 @@ pub fn parse_iso_date(raw: &str) -> Option<NaiveDate> {
 
 pub fn material_type_for_stock_spool(spool_key: &str) -> Option<&'static str> {
     match spool_key.trim().to_ascii_lowercase().as_str() {
-        "titan_gray_petg_cf"
+        "black_petg_cf"
+        | "titan_gray_petg_cf"
+        | "brick_red_petg_cf"
+        | "malachite_green_petg_cf"
+        // Legacy compatibility aliases
         | "indigo_blue_petg_cf"
-        | "violet_purple_petg_cf"
-        | "black_petg_cf" => Some("PETG-CF"),
-        "polymaker_petg_gray" => Some("PETG"),
+        | "violet_purple_petg_cf" => Some("PETG-CF"),
+        "black_petg" | "polymaker_petg_gray" => Some("PETG"),
         _ => None,
     }
 }
 
 pub fn spool_age_batch_for_stock(spool_key: &str) -> &'static str {
     match spool_key.trim().to_ascii_lowercase().as_str() {
-        "titan_gray_petg_cf" | "indigo_blue_petg_cf" | "polymaker_petg_gray" => "old_2025",
-        "violet_purple_petg_cf" | "black_petg_cf" => "new_2026",
+        "black_petg_cf" | "titan_gray_petg_cf" | "violet_purple_petg_cf" => "new_2026_12_19",
+        "brick_red_petg_cf" | "malachite_green_petg_cf" | "indigo_blue_petg_cf" => "older_batch",
+        "black_petg" | "polymaker_petg_gray" => "unknown",
         _ => "unknown",
     }
+}
+
+pub fn is_provisional_dry_note(note: &str) -> bool {
+    let low = note.to_ascii_lowercase();
+    low.contains("provisional") || note.contains("待失重") || note.contains("未满")
+}
+
+pub fn is_strong_hygro_material(mat: &str) -> bool {
+    let up = mat.trim().to_ascii_uppercase();
+    up.contains("PETG")
+        || up.contains("PA")
+        || up.contains("PC")
+        || up.contains("TPU")
+        || up.contains("NYLON")
+        || up.contains("PVA")
+        || up.contains("BVOH")
+}
+
+pub fn has_contradictory_unverified_note(note: &str) -> bool {
+    let low = note.to_ascii_lowercase();
+    note.contains("非新实测")
+        || note.contains("待实测")
+        || note.contains("沿用")
+        || low.contains("provisional")
+        || low.contains("unverified")
 }
 
 fn process_nozzle_temp_for_material(material_type: &str) -> Option<f64> {
@@ -653,33 +682,77 @@ pub fn validate_print_readiness_manifest(
         };
         let age = (now - parsed).num_days();
         let mut max_age_eff = manifest.dry_max_age_days as f64;
+        let mut used_conservative_prov = false;
+        let sp_mat_dry = material_type_for_stock_spool(key).unwrap_or("PETG-CF");
+        let sp_batch_dry = spool_age_batch_for_stock(key);
+        let is_prov_short = is_strong_hygro_material(sp_mat_dry)
+            && (rec.drying_hours + 1e-6 < 18.0 || is_provisional_dry_note(&rec.note));
         if let Some(amb) = effective_ambient
             && let Ok(res_amb_dry) = resolve_ambient_state(Some(amb), 70.0)
         {
-            if res_amb_dry.is_nominal && rec.sealed_container {
+            if res_amb_dry.is_nominal && rec.sealed_container && !is_prov_short {
                 max_age_eff = manifest.dry_max_age_days as f64;
                 effective_dry_max_age_days.insert(key.clone(), round_n(max_age_eff, 3));
-                if rec.drying_hours + 1e-6 < 18.0 {
-                    warnings.push(format!(
-                        "耗材 {key:?} 烘干时长 {}h < 18h (标态密封沿用静态上限 {}d; 高湿环境下有效期将按烘干充分度折减)",
-                        rec.drying_hours, manifest.dry_max_age_days
-                    ));
-                }
-            } else {
-                let sp_mat = material_type_for_stock_spool(key).unwrap_or("PETG-CF");
-                let sp_batch = spool_age_batch_for_stock(key);
+            } else if res_amb_dry.is_nominal && rec.sealed_container && is_prov_short {
+                let cons_amb = AmbientEnvironment {
+                    indoor_temp_c: Some(23.0),
+                    indoor_rh_pct: Some(60.0),
+                    ..AmbientEnvironment::nominal()
+                };
+                let eff_batch = if matches!(sp_batch_dry, "older_batch" | "unknown") {
+                    "older_batch"
+                } else {
+                    sp_batch_dry
+                };
                 if let Ok(dw_rep) = solve_ambient_hygro_dry_window(
-                    sp_mat,
-                    Some(amb),
+                    sp_mat_dry,
+                    Some(&cons_amb),
                     rec.sealed_container,
                     rec.drying_hours,
-                    sp_batch,
+                    eff_batch,
                     Some(manifest.dry_max_age_days),
                     70.0,
                 ) {
                     max_age_eff = dw_rep.effective_dry_max_age_days;
                     effective_dry_max_age_days.insert(key.clone(), round_n(max_age_eff, 3));
+                    used_conservative_prov = matches!(sp_batch_dry, "older_batch" | "unknown");
                 }
+                if rec.drying_hours + 1e-6 < 18.0 {
+                    warnings.push(format!(
+                        "DRY-PROV-01: 耗材 {key:?} ({sp_batch_dry}) 烘干时长 {}h < 18h (标态下按 23°C/60%RH 保守基准收紧有效窗至 {max_age_eff:.2}d)",
+                        rec.drying_hours
+                    ));
+                }
+            } else if let Ok(dw_rep) = solve_ambient_hygro_dry_window(
+                sp_mat_dry,
+                Some(amb),
+                rec.sealed_container,
+                rec.drying_hours,
+                sp_batch_dry,
+                Some(manifest.dry_max_age_days),
+                70.0,
+            ) {
+                max_age_eff = dw_rep.effective_dry_max_age_days;
+                effective_dry_max_age_days.insert(key.clone(), round_n(max_age_eff, 3));
+            }
+        } else if matches!(sp_batch_dry, "older_batch" | "unknown") && is_prov_short {
+            let cons_amb = AmbientEnvironment {
+                indoor_temp_c: Some(23.0),
+                indoor_rh_pct: Some(60.0),
+                ..AmbientEnvironment::nominal()
+            };
+            if let Ok(dw_rep) = solve_ambient_hygro_dry_window(
+                sp_mat_dry,
+                Some(&cons_amb),
+                rec.sealed_container,
+                rec.drying_hours,
+                "older_batch",
+                Some(manifest.dry_max_age_days),
+                70.0,
+            ) {
+                max_age_eff = dw_rep.effective_dry_max_age_days;
+                effective_dry_max_age_days.insert(key.clone(), round_n(max_age_eff, 3));
+                used_conservative_prov = true;
             }
         }
         if age < 0 {
@@ -697,16 +770,30 @@ pub fn validate_print_readiness_manifest(
             } else {
                 format!("{max_age_eff:.2}d")
             };
-            dry_status.insert(key.clone(), format!("expired({age}d>{max_age_str})"));
-            dry_all_ok = false;
-            let msg = format!(
-                "耗材 {key:?} 烘干日期 {raw_date} 已过期 {age} 天 (> 环境等效有效窗 {max_age_str}, 清单静态上限 {} 天), 请重新烘干并登记",
-                manifest.dry_max_age_days
-            );
-            if opts.require_dry {
-                failures.push(msg);
+            if used_conservative_prov {
+                dry_status.insert(key.clone(), format!("needs-redry({age}d>{max_age_str})"));
+                dry_all_ok = false;
+                let msg = format!(
+                    "DRY-PROV-01: 耗材 {key:?} ({sp_batch_dry}, {}h<18h/provisional) 无实时快照按 23°C/60%RH 保守基准已过期 {age} 天 (> {max_age_str}), 判定 needs-redry 强阻断 (请 >=18h@65-70°C 重烘并登记)",
+                    rec.drying_hours
+                );
+                if opts.require_dry {
+                    failures.push(msg);
+                } else {
+                    warnings.push(msg);
+                }
             } else {
-                warnings.push(msg);
+                dry_status.insert(key.clone(), format!("expired({age}d>{max_age_str})"));
+                dry_all_ok = false;
+                let msg = format!(
+                    "耗材 {key:?} 烘干日期 {raw_date} 已过期 {age} 天 (> 环境等效有效窗 {max_age_str}, 清单静态上限 {} 天), 请重新烘干并登记",
+                    manifest.dry_max_age_days
+                );
+                if opts.require_dry {
+                    failures.push(msg);
+                } else {
+                    warnings.push(msg);
+                }
             }
         } else {
             dry_status.insert(key.clone(), format!("ok({age}d)"));
@@ -801,6 +888,14 @@ pub fn validate_print_readiness_manifest(
         } else {
             format!("ok({age}d<={}d)", rec.interval_days)
         };
+        if rec.flow_verified_physical && has_contradictory_unverified_note(&rec.note) {
+            st = format!("{st}; cal_consist_contradiction");
+            cal_all_ok = false;
+            failures.push(format!(
+                "CAL-CONSIST-01: 材质 {mat:?} 账本标记 flow_verified_physical=true 但备注自相矛盾 ({:?}), 严禁脏账本假绿",
+                rec.note
+            ));
+        }
         if !rec.flow_verified_physical {
             st = format!("{st}; flow_official_default_pending_s7");
             warnings.push(format!(

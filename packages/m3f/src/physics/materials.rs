@@ -209,7 +209,7 @@ pub const P2S_HF04_BENCHMARKS: &[BenchmarkDefault] = &[
         flow_ratio: 0.9975,
         max_volumetric_speed_mm3s: 15.0,
         nozzle_temp_c: 237.0,
-        pressure_advance_k: 0.044,
+        pressure_advance_k: 0.032,
         shrink_xy_pct: 100.0,
         bridge_line_width_mm: 0.33,
         bridge_speed_mm_s: 10.0,

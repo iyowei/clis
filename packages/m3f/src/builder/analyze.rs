@@ -224,6 +224,7 @@ pub struct DerivedFilamentPlan {
     pub slow_down_min_speed_mm_s: f64,
     pub retraction_length_mm: f64,
     pub retraction_speed_mm_s: f64,
+    pub deretraction_speed_mm_s: f64,
     pub z_hop_mm: f64,
     pub z_hop_type: String,
     pub pressure_advance_k: f64,
@@ -699,6 +700,8 @@ pub fn analyze_and_plan_build(
         .max(1.5);
     let flow_ratio = if mat_key == "bambu_petg_cf" {
         0.95
+    } else if mat_key == "polymaker_petg" {
+        0.9975
     } else {
         0.98
     };
@@ -1830,7 +1833,7 @@ pub fn analyze_and_plan_build(
     } else if mat_key == "bambu_petg_cf" {
         0.027
     } else if mat_key == "polymaker_petg" {
-        0.024
+        0.032
     } else {
         0.020
     };
@@ -1891,6 +1894,11 @@ pub fn analyze_and_plan_build(
         slow_down_min_speed_mm_s: 10.0,
         retraction_length_mm: (ast_rep.recommended_retraction_length_mm * 100.0).round() / 100.0,
         retraction_speed_mm_s: ast_rep.recommended_retraction_speed_mm_s.round(),
+        deretraction_speed_mm_s: {
+            let r_spd = ast_rep.recommended_retraction_speed_mm_s.round();
+            let lo = 25.0_f64.min(r_spd);
+            (r_spd - 5.0).clamp(lo, r_spd)
+        },
         z_hop_mm: (ast_rep.recommended_z_hop_mm * 100.0).round() / 100.0,
         z_hop_type: ast_rep.recommended_z_hop_type.clone(),
         pressure_advance_k: pa_k,

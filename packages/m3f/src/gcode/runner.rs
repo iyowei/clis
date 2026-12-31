@@ -2076,6 +2076,22 @@ fn slice_and_audit_plate_with_roundtrip(
         .find(|p| p.plate_id == plate_id)
         .map(|p| p.object_count)
         .unwrap_or(0);
+    inp.require_explicit_m900 = ps_in.as_ref().is_some_and(|pm| {
+        let epa_list = as_list_exact(pm.get("enable_pressure_advance"));
+        let pa_list = as_list_exact(pm.get("pressure_advance"));
+        used_fids.iter().any(|&fid| {
+            let idx0 = fid.saturating_sub(1);
+            let epa_on = epa_list
+                .get(idx0)
+                .map(|s| s.trim())
+                .is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"));
+            let has_k = pa_list
+                .get(idx0)
+                .and_then(|s| parse_float_str(s))
+                .is_some_and(|k| k >= 0.0);
+            epa_on && has_k
+        })
+    });
 
     let metrics = analyze_gcode_text(&gcode_text, &inp);
     Ok((metrics, roundtrip_rep))

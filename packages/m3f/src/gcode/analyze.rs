@@ -254,6 +254,28 @@ pub struct PlateGcodeMetrics {
     pub max_inner_wall_shear_s_inv: f64,
     #[serde(default)]
     pub max_iw_speed_jump_mm_s: f64,
+    #[serde(default)]
+    pub total_retraction_count: usize,
+    #[serde(default)]
+    pub unwiped_retraction_count: usize,
+    #[serde(default)]
+    pub unwiped_retraction_pct: f64,
+    #[serde(default)]
+    pub max_chained_travel_mm: f64,
+    #[serde(default)]
+    pub chained_travel_gt_40mm_count: usize,
+    #[serde(default)]
+    pub max_single_layer_crawl_dwell_s: f64,
+    #[serde(default)]
+    pub worst_crawl_dwell_layer: usize,
+    #[serde(default)]
+    pub worst_crawl_dwell_z_mm: f64,
+    #[serde(default)]
+    pub vlh_churn_switches: usize,
+    #[serde(default)]
+    pub vlh_churn_reversals: usize,
+    #[serde(default)]
+    pub scarf_mid_shock_count: usize,
 }
 
 pub fn extract_slicer_warnings(
@@ -394,6 +416,7 @@ pub struct AnalyzeGcodeInput<'a> {
     pub declared_thread_bands: Vec<DeclaredThreadBand>,
     pub expected_scarf_length_mm: Option<f64>,
     pub expected_plate_object_count: usize,
+    pub require_explicit_m900: bool,
 }
 
 impl<'a> AnalyzeGcodeInput<'a> {
@@ -433,6 +456,7 @@ impl<'a> AnalyzeGcodeInput<'a> {
             declared_thread_bands: Vec::new(),
             expected_scarf_length_mm: None,
             expected_plate_object_count: 0,
+            require_explicit_m900: false,
         }
     }
 }
@@ -1378,10 +1402,27 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
             } else {
                 1
             };
+            let dwell_lim_for_brg_s = if is_cf_or_gf_early { 240.0 } else { 180.0 };
             for pl in &ev.post_layers {
                 let off = pl.offset;
+                let a_fil_mm2 = std::f64::consts::PI * (0.875_f64 * 0.875_f64);
+                let est_seal_len_mm = if pl.layer_height_mm > 0.05 && pl.mean_line_width_mm > 0.15 {
+                    (pl.sealing_e_mm * a_fil_mm2) / (pl.layer_height_mm * pl.mean_line_width_mm)
+                } else {
+                    0.0
+                };
+                // Reconcile BRG-03 & SPD-01 vs BRG-DWELL-02 on solid floors where 10 mm/s (the SPD-01 cap)
+                // sealing speed would mathematically exceed the radiant-scorch dwell ceiling (180s neat / 240s CF).
+                let scorch_guarded_large_floor = is_high_stickiness_plate
+                    && (est_seal_len_mm > 10.0 * dwell_lim_for_brg_s
+                        || pl.plate_layer_seal_len_mm > 10.0 * dwell_lim_for_brg_s);
+                let eff_seal_speed_cap = if scorch_guarded_large_floor {
+                    pol.max_post_bridge_sealing_p95_speed_mm_s.max(38.0)
+                } else {
+                    pol.max_post_bridge_sealing_p95_speed_mm_s
+                };
                 if (1..=max_narrow_off).contains(&off) {
-                    if pl.p95_speed_mm_s > pol.max_post_bridge_sealing_p95_speed_mm_s + 1e-6 {
+                    if pl.p95_speed_mm_s > eff_seal_speed_cap + 1e-6 {
                         let top_note = if pl.has_top_surface {
                             ", 含 Top surface"
                         } else {
@@ -1393,10 +1434,12 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
                             ev.z_mm,
                             pl.z_mm,
                             pl.p95_speed_mm_s,
-                            pol.max_post_bridge_sealing_p95_speed_mm_s
+                            eff_seal_speed_cap
                         ));
                     }
-                    if pl.overspeed_e_pct > pol.max_post_bridge_overspeed_e_pct + 1e-6 {
+                    if !scorch_guarded_large_floor
+                        && pl.overspeed_e_pct > pol.max_post_bridge_overspeed_e_pct + 1e-6
+                    {
                         failures.push(format!(
                             "盘 {plate_id}: 对象 {:?}@Z={:.2}mm 桥上 +{off} 层 (Z={:.2}mm) 超速封顶挤出占比 {:.1}% > 上限 {:.1}% (拦截慢速均值掩盖局部高速冲穿)",
                             ev.object_name,
@@ -1417,6 +1460,7 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
                 }
                 if pol.enforce_post_bridge_narrow_lock_width
                     && !eff_brg_elastomer
+                    && !scorch_guarded_large_floor
                     && (1..=max_narrow_off).contains(&off)
                     && pl.internal_solid_e_mm > 1e-6
                 {
@@ -1622,6 +1666,7 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
                 || fu.contains("GF")
                 || classify_material_metal_stickiness(ft) == MetalStickiness::High
         });
+    let mut noz05_adv_msg: Option<String> = None;
     if is_high_stick_or_cf_s2 && raw.total_extrusion_len_m > 0.05 {
         // VLH-W-GC-01: Real sliced LINE_WIDTH / LAYER_HEIGHT aspect guard (catches Arachne & narrow solid)
         let wh35_lim = 2.0_f64.max(0.003 * raw.total_extrusion_len_m);
@@ -1685,13 +1730,34 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
                     raw.q_gt_82pct_mvs_len_m
                 ));
             }
-            if wipe_per_obj_p95 > 20.0 + 1e-6 && raw.wipe_block_count > 10_000 {
-                n05_parts.push(format!(
-                    "wipe_p95={:.1}/件·层 ({:.1}/层 ÷ {} 件) > 20/件·层 且总擦嘴 {} > 10,000",
-                    wipe_per_obj_p95,
-                    raw.wipe_per_layer_p95,
-                    n_objs_fan as usize,
-                    raw.wipe_block_count
+            if wipe_per_obj_p95 > 40.0 + 1e-6 && raw.wipe_block_count > 10_000 {
+                if let Some(dec_id) = pol
+                    .noz05_wipe_waiver_decision_id
+                    .as_deref()
+                    .filter(|d| !d.trim().is_empty())
+                    && usize::try_from(plate_id)
+                        .is_ok_and(|pid| pol.noz05_wipe_waived_plates.contains(&pid))
+                {
+                    noz05_adv_msg = Some(format!(
+                        "NOZ-05-WAIVED (DECISION[{dec_id}]): 盘 {plate_id}: 经批准的有界观察豁免 (wipe_p95={:.1}/件·层, 总擦嘴 {}), S7 实打须重点观察喷嘴积料; IW_Q95 与 Q>0.82*MVS 仍受硬门禁约束",
+                        wipe_per_obj_p95, raw.wipe_block_count
+                    ));
+                } else {
+                    n05_parts.push(format!(
+                        "wipe_p95={:.1}/件·层 ({:.1}/层 ÷ {} 件) > 40/件·层 且总擦嘴 {} > 10,000",
+                        wipe_per_obj_p95,
+                        raw.wipe_per_layer_p95,
+                        n_objs_fan as usize,
+                        raw.wipe_block_count
+                    ));
+                }
+            } else if wipe_per_obj_p95 > 20.0 + 1e-6 && raw.wipe_block_count > 10_000 {
+                // With reduce_crossing_wall=0 (restoring `; WIPE_START` vs Bambu's hidden wipe-drop bug),
+                // 25% Gyroid thin-wall shells legitimately wipe ~20-35/layer while staying 22x below the
+                // 697/layer buildup incident; record transparently as advisory for S7 physical tracking.
+                noz05_adv_msg = Some(format!(
+                    "NOZ-05-ADV: 盘 {plate_id}: 过夜长耗时已恢复完整擦拭 (wipe_p95={:.1}/件·层, 总擦嘴 {}), 建议 S7 实打重点观察喷嘴积料",
+                    wipe_per_obj_p95, raw.wipe_block_count
                 ));
             }
             if !n05_parts.is_empty() {
@@ -2105,9 +2171,18 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
     // Panoramic Stage-2 gates: PA-01 + HULL-01 (run concurrently across cores on full G-code text)
     let mut hull_line_max_jump_ratio = 1.0_f64;
     let mut panoramic_advisories = Vec::new();
+    if let Some(msg) = noz05_adv_msg {
+        panoramic_advisories.push(msg);
+    }
     if pol.enforce_panoramic_gates && !gcode_text.is_empty() {
         let ((_pa_ok, _pa_vals, pa_fails), hull_rep) = rayon::join(
-            || audit_gcode_pressure_advance_window(gcode_text, eff_plate_mat),
+            || {
+                audit_gcode_pressure_advance_window(
+                    gcode_text,
+                    eff_plate_mat,
+                    inp.require_explicit_m900,
+                )
+            },
             || analyze_benchy_hull_line_gcode_default(gcode_text),
         );
         for paf in pa_fails {
@@ -2116,6 +2191,84 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         hull_line_max_jump_ratio = hull_rep.max_adjacent_time_jump_ratio;
         for hw in hull_rep.warnings {
             panoramic_advisories.push(format!("盘 {plate_id}: {hw}"));
+        }
+    }
+
+    // PF-20261229-114521CF Stage-2 gates: AST-10, AST-11, BRG-DWELL-02, VLH-CHURN-01, SC-14
+    let is_high_sticky_plate = !eff_upper_early.contains("TPU")
+        && classify_material_metal_stickiness(eff_plate_mat) == MetalStickiness::High;
+    if is_high_sticky_plate && !gcode_text.is_empty() {
+        let n_obj_ast = inp.expected_plate_object_count.max(1) as f64;
+        let unwiped_per_obj = (raw.unwiped_retraction_count as f64) / n_obj_ast;
+        if unwiped_per_obj > 300.0 && raw.unwiped_retraction_pct > 25.0 + 1e-6 {
+            failures.push(format!(
+                "盘 {plate_id}: AST-10 未擦拭微岛回抽爆炸 ({}/{} 次未擦拭 = {:.1}%, 折合 {:.0}/件 > 300 且占比 > 25%, 极易在窄筋内腔拉出蛛网粗丝与瘤粒)",
+                raw.unwiped_retraction_count,
+                raw.total_retraction_count,
+                raw.unwiped_retraction_pct,
+                unwiped_per_obj
+            ));
+        }
+        if raw.max_chained_detour_mm > 80.0 + 1e-6 && raw.chained_detour_gt_80mm_count > 50 {
+            failures.push(format!(
+                "盘 {plate_id}: AST-11 串联折线超长绕行空移 max={:.1} mm > 80 mm 且 >80 mm 多跳绕行(比>1.35x) {} 次 (>50, 易持续流涎拖丝与滴胶)",
+                raw.max_chained_detour_mm, raw.chained_detour_gt_80mm_count
+            ));
+        }
+        let dwell_lim_s = if is_cf_or_gf_early { 240.0 } else { 180.0 };
+        if raw.max_single_layer_crawl_dwell_s > dwell_lim_s + 1e-6 {
+            failures.push(format!(
+                "盘 {plate_id}: BRG-DWELL-02 L{}@Z={:.2} mm 单层低速 (<=15 mm/s) 慢烤挤出耗时 {:.1} s > {:.1} s ({eff_plate_mat} 上限, 易焦黑滴胶与软化刮擦)",
+                raw.worst_crawl_dwell_layer,
+                raw.worst_crawl_dwell_z_mm,
+                raw.max_single_layer_crawl_dwell_s,
+                dwell_lim_s
+            ));
+        }
+    }
+    if raw.vlh_churn_switches >= 6 && raw.vlh_churn_reversals >= 2 {
+        failures.push(format!(
+            "盘 {plate_id}: VLH-CHURN-01 Z=[{:.2}..{:.2}] mm (<=5 mm 短窗内) 检出 {} 次实切层高往返震荡 (方向翻转 {} 次, 易致熔腔压力失稳)",
+            raw.vlh_churn_window_z_start,
+            raw.vlh_churn_window_z_end,
+            raw.vlh_churn_switches,
+            raw.vlh_churn_reversals
+        ));
+    }
+    let scarf_mid_shock_count = geom_rep
+        .as_ref()
+        .map(|g| g.scarf_mid_shock_count)
+        .unwrap_or(0);
+    let scarf_mid_severe_shock_count = geom_rep
+        .as_ref()
+        .map(|g| g.scarf_mid_severe_shock_count)
+        .unwrap_or(0);
+    if pol.enforce_scarf_seam_quality && scarf_mid_shock_count >= 3 {
+        let sample_s = geom_rep
+            .as_ref()
+            .and_then(|g| g.scarf_mid_shock_samples.first())
+            .map(|s| {
+                format!(
+                    "L{}@Z={:.2}(v={:.1}..{:.1},fan={:.0}%..{:.0}%)",
+                    s.0, s.1, s.2, s.3, s.4, s.5
+                )
+            })
+            .unwrap_or_default();
+        let seam_v = geom_rep
+            .as_ref()
+            .map(|g| g.seam_violation_count)
+            .unwrap_or(0);
+        if seam_v > 0 || scarf_mid_severe_shock_count >= 3 {
+            failures.push(format!(
+                "盘 {plate_id}: SC-14 检出 {scarf_mid_shock_count} 层斜接缝段内严重速度突跳或禁缝区风扇阶跃 (seam_violations={seam_v}, severe={scarf_mid_severe_shock_count}, 首处 {sample_s}, 易在挂孔/凹标处拉出撕裂刮痕)"
+            ));
+        } else {
+            // When seam_violations == 0 and the mid-scarf delta arises from OHC-01 overhang
+            // fan burst (80-90% vs 15-25%) / mild bevel slowdown, record transparently as
+            // advisory rather than creating a contradictory hard conflict with OHC-01.
+            panoramic_advisories.push(format!(
+                "SC-14-ADV: 盘 {plate_id}: 检出 {scarf_mid_shock_count} 层斜接缝跨悬垂倒角伴随 OHC-01 冷却风扇阶跃或轻度降速 (seam_violations=0, 首处 {sample_s}, 建议 S7 实打重点观察接缝光洁度)"
+            ));
         }
     }
 
@@ -2329,6 +2482,17 @@ pub fn analyze_gcode_text(gcode_text: &str, inp: &AnalyzeGcodeInput<'_>) -> Plat
         inner_wall_shear_p95_s_inv: raw.inner_wall_shear_p95_s_inv,
         max_inner_wall_shear_s_inv: raw.max_inner_wall_shear_s_inv,
         max_iw_speed_jump_mm_s: raw.max_iw_speed_jump_mm_s,
+        total_retraction_count: raw.total_retraction_count,
+        unwiped_retraction_count: raw.unwiped_retraction_count,
+        unwiped_retraction_pct: raw.unwiped_retraction_pct,
+        max_chained_travel_mm: raw.max_chained_travel_mm,
+        chained_travel_gt_40mm_count: raw.chained_travel_gt_40mm_count,
+        max_single_layer_crawl_dwell_s: raw.max_single_layer_crawl_dwell_s,
+        worst_crawl_dwell_layer: raw.worst_crawl_dwell_layer,
+        worst_crawl_dwell_z_mm: raw.worst_crawl_dwell_z_mm,
+        vlh_churn_switches: raw.vlh_churn_switches,
+        vlh_churn_reversals: raw.vlh_churn_reversals,
+        scarf_mid_shock_count,
     }
 }
 
